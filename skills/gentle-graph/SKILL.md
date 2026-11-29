@@ -5,9 +5,9 @@ description: Find reusable code, callers and dependents when the location or imp
 
 # Gentle Graph
 
-Use `graph_guide` to locate a reusable module, `graph_inspect` to find a symbol and its callers, or `graph_impact` to identify dependents and related tests before a change.
+Call `graph_guide(intent)` first, before grep or read, when locating code, callers or tests. Use `graph_inspect` for more detail on a symbol and its callers, or `graph_impact` for dependents and related tests.
 
-After `graph_guide`, use `read` with `offset` and `limit` on the reported lines. Widen the range if you need more context.
+After `graph_guide`, use `read` with `offset` and `limit` on the reported `L<start>-<end>` ranges. Widen the range if you need more context.
 
 When you already know the file, read the relevant range directly. Use `rg` or `grep` for a literal match. Reuse evidence from earlier calls.
 

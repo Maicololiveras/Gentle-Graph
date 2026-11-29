@@ -11,9 +11,9 @@ import { clearMemoryCache } from "../lib/gentle-graph/store.ts";
 
 import { formatPattern } from "../lib/gentle-graph/format.ts";
 
-const GRAPH_PROMPT_HINT = "Read graph_guide ranges with offset/limit first.";
+const GRAPH_PROMPT_HINT = "Call graph_guide(intent) first before grep/read to locate code, then read only its L<start>-<end> ranges with offset/limit.";
 
-const CODEMODE_HINT = "Read graph_guide ranges with offset/limit. In codemode call tools.graph_inspect or tools.graph_impact.";
+const CODEMODE_HINT = GRAPH_PROMPT_HINT + " In codemode call tools.graph_inspect or tools.graph_impact.";
 
 function resolveRoot(explicitRoot?: string, ctxCwd?: string): string {
 	return explicitRoot || ctxCwd || process.env.GENTLE_WORKTREE_ROOT || process.cwd();
@@ -82,7 +82,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "graph_guide",
 		label: "Gentle Graph guide",
-		description: "Find reusable modules, patterns and contracts.",
+		description: "PRIMARY EXPLORATION TOOL — call FIRST before grep/read when locating code, callers, or tests. Returns exact paths, L<start>-<end> ranges, callers, and tests in ~300 chars.",
 		parameters: GuideParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const { intent, scope, projectRoot, limit, includeSnippets } = params as {
