@@ -376,9 +376,11 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
         return snapshotFromChanges(root,layout,tracked,untracked,staged,changed);
       };
       if(!inspectTerm && !impact){
-        if(tracked.length<=5000 && await onlyTrackedEntries(root,tracked)){
+        if(tracked.length<=5000){
+          // Staged changes compare the index with HEAD. They need no directory
+          // listing, so start that Git process while checking untracked names.
           const [worktree,staged]=await Promise.all([
-            trackedGuideChanges(root,layout,isIndexableFile),
+            onlyTrackedEntries(root,tracked).then(clean=>clean?trackedGuideChanges(root,layout,isIndexableFile):undefined),
             requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."])
           ]);
           if(worktree && staged){

@@ -58,14 +58,14 @@ function rulesFor(file:string, content:string):Rule[] {
 
 export function refreshAliases(root:string, inventory?:string[]) {
   const old=roots.get(root);
-  const files=inventory?Array.from(new Set([...configs,...inventory.filter(isAliasConfig)])).sort():old?.configs??configs;
+  const files=inventory?Array.from(new Set(inventory.filter(isAliasConfig))).sort():old?.configs??configs;
   const manifests=files.flatMap(configPath=>{
     const stat=fs.lstatSync(path.join(root,configPath),{throwIfNoEntry:false});
     return stat?.isFile() && stat.size<=262144?[{configPath,mtimeMs:stat.mtimeMs,size:stat.size}]:[];
   });
   const stamp=JSON.stringify(manifests);
   if(old?.stamp===stamp){old.configs=files;return stamp;}
-  const saved=profileData(root);
+  const saved=manifests.length || old?.rules.length ? profileData(root) : {};
   const validRule=(r:Rule)=>r && typeof r.owner==="string" && typeof r.pattern==="string" &&
     ["js","go","rust"].includes(r.language) && Array.isArray(r.targets) && r.targets.every(t=>typeof t==="string");
   const rules:Rule[]=saved.aliases?.stamp===stamp && Array.isArray(saved.aliases.rules) && saved.aliases.rules.every(validRule)?saved.aliases.rules:readRules(root,manifests);

@@ -263,13 +263,10 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
   const root = path.resolve(projectRoot);
   const index = loadGraphIndex(root);
   const requested=typeof options==="object"?options.scope:undefined;
-  const nextRevision=refreshAliases(root);
-  const revisionChanged=aliasRevisions.get(index)!==nextRevision;
-  if(revisionChanged){invalidateLookup(index);aliasRevisions.set(index,nextRevision);}
   const previous = scopes.get(index);
   const force = options === true || (typeof options === "object" && options.fullSync);
   const refresh = typeof options === "object" && (options.refresh || options.inventory !== undefined || options.dirty !== undefined);
-  if (!requested && !revisionChanged && !refresh && !force && previous && performance.now() - previous.time < SYNC_TTL_MS &&
+  if (!requested && !refresh && !force && previous && aliasRevisions.get(index)===refreshAliases(root) && performance.now() - previous.time < SYNC_TTL_MS &&
       (previous.scope.mode === "jit" ? currentJitScope(root, index, previous) : previous.scope.knownFiles.length <= 500)) {
     return { index, ...previous.scope, stats: { scanned: 0, updated: 0, removed: 0, durationMs: 0, stalePatterns: previous.stalePatterns } };
   }

@@ -34,7 +34,7 @@ async function handle(q:Query,prepared?:Prepared,degraded=false){
   let state=degraded?null:prepared ? prepared[0] : await gitSnapshot(q.root,JSON.stringify([q.kind,q.term])).catch(e=>{if(!(e instanceof GitScopeError))throw e;degraded=true;return null;});
   if(prepared && state){state.inventory=prepared[1]??undefined;adoptGitSnapshot(state); }
   const queryKey=JSON.stringify(q);
-  let key=queryKey+refreshAliases(q.root);
+  let key=queryKey+(state?.results.size?refreshAliases(q.root):currentAliasStamp(q.root));
   const before=indexStamp(q.root);
   let cacheKey=key+before;
   const cached=state?.results.get(cacheKey);
