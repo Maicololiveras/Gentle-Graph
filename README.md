@@ -48,6 +48,12 @@ The architecture guide combines directories, manifests and indexed symbols. In .
 
 SvelteKit limitations: virtual modules (`$app/*`, `$env/*`, `$service-worker`) resolve to nothing because they do not exist in the checkout, and computed aliases in Svelte configuration cannot be resolved statically. Components used only through `<svelte:component>` or a dynamic `this` expression cannot be inferred statically.
 
+### Architecture evidence
+
+A guide or impact response can include one `CO-CHANGED` path when two files changed together in at least two of the last 30 commits. The engine skips bulk changes involving more than 64 paths. The count describes historical edits; static callers and dependencies are reported separately. For a creation request, `EXAMPLE` identifies a short registered or reuse-annotated file in the requested scope.
+
+The verify overlay includes `graph_guard_diff`. It compares tracked worktree and staged changes to HEAD, checks domain imports and .NET project references, and looks for helpers that coincide with registered patterns or patterns whose files disappeared. It returns at most three findings. Untracked files enter this check after staging. The guard is hidden from the regular orchestrator declaration list and can be invoked through codemode.
+
 ## Indexing and storage
 
 Small repositories and directories outside Git use a full incremental sync. Above 500 indexable paths in Git, the guide selects up to 15 candidates by intent and follows relative imports one hop. Changed paths and registered patterns also inform indexing. Symbol queries can expand the search as needed. A two-second session cache means a new file or edit may take that long to appear. The engine checks modification times and hashes changed content, skipping files over 256 KiB and minified bundles.

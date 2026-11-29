@@ -3,7 +3,7 @@ import path from "node:path";
 import {Worker} from "node:worker_threads";
 import type {QueryReply} from "./query-session.ts";
 
-export type GraphTool = "graph_guide" | "graph_inspect" | "graph_impact" | "graph_register_pattern";
+export type GraphTool = "graph_guide" | "graph_inspect" | "graph_impact" | "graph_register_pattern" | "graph_guard_diff";
 export interface GraphTelemetryEvent {
   ts: string;
   sessionId: string | null;

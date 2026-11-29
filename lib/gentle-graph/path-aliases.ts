@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import {randomUUID} from "node:crypto";
+import {profileData,updateProfile} from "./profile.ts";
 
 const posix = path.posix;
 const configs = ["tsconfig.json","jsconfig.json","svelte.config.js","svelte.config.mjs","svelte.config.ts","go.mod","Cargo.toml"];
@@ -9,15 +9,6 @@ type Rule = {owner:string; pattern:string; targets:string[]; language:"js"|"go"|
 type Profile = {stamp:string; configs:string[]; rules:Rule[]};
 export function currentAliasStamp(root:string){return roots.get(root)?.stamp??"[]";}
 export function isAliasConfig(file:string) { return configs.includes(posix.basename(file)); }
-export function profileData(root:string) {
-  try {
-    const file=path.join(root,".gentle-graph/profile.json");
-    const stat=fs.lstatSync(file,{throwIfNoEntry:false});
-    if(!stat?.isFile() || stat.size>1024*1024)return {};
-    const data=JSON.parse(fs.readFileSync(file,"utf8"));
-    return data && typeof data==="object" && !Array.isArray(data)?data:{};
-  } catch { return {}; }
-}
 function rulesFor(file:string, content:string):Rule[] {
   const dir=posix.dirname(file);
   const rules:Rule[]=[];
@@ -91,9 +82,7 @@ export function refreshAliases(root:string, inventory?:string[]) {
   if(roots.size>=3&&!old)roots.delete(roots.keys().next().value);
   roots.set(root,{rules,configs:files,stamp});
   if(saved.aliases?.stamp!==stamp && (rules.length || saved.aliases)){
-    const dest=path.join(root,".gentle-graph/profile.json"),tmp=dest+"."+randomUUID()+".tmp";
-    try{fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(tmp,JSON.stringify({...saved,aliases:{stamp,manifests,rules}}));fs.renameSync(tmp,dest);}
-    catch{}finally{try{fs.rmSync(tmp,{force:true});}catch{}}
+    updateProfile(root,{aliases:{stamp,manifests,rules}});
   }
   return stamp;
 }

@@ -1,3 +1,4 @@
+import {coChanged} from "./history.ts";
 import {moduleImpact,moduleProjection,jsModule,possibleModuleDefinitions} from "./impact-modules.ts";
 import {GitScopeError} from "./git-scope.ts";
 import path from "node:path";
@@ -198,6 +199,7 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
 
   return {
     target,
+    coChanged: origins.size===1 && performance.now()+25<deadline ? coChanged(resolved,[...origins][0],options.scope) : undefined,
     ...(scope.degraded || performance.now()>=deadline?{partial:true}:{}),
     directCallers,
     transitiveCallers,

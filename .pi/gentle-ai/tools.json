@@ -19,7 +19,8 @@
   "verify": {
     "add": [
       "graph_inspect",
-      "graph_impact"
+      "graph_impact",
+      "graph_guard_diff"
     ],
     "remove": []
   },
@@ -65,7 +66,8 @@
   "gentle-ai-verify": {
     "add": [
       "graph_inspect",
-      "graph_impact"
+      "graph_impact",
+      "graph_guard_diff"
     ],
     "remove": []
   }

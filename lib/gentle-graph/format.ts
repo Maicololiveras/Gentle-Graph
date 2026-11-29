@@ -38,6 +38,8 @@ function refs(values: SymbolRef[]): string[] {
 export function formatGuide(g: GuideRecommendation): string {
   const guide = compact([
     ...g.recommendedModules.slice(0,3).map(m=>[m.file,m.coordinate,m.caller && "<- "+m.caller,m.associatedTest && "test "+m.associatedTest].filter(Boolean).join(" ")),
+    g.example ? "EXAMPLE: "+g.example : "",
+    g.coChanged ? "CO-CHANGED: "+g.coChanged : "",
     ...g.matchingPatterns.map(p => `Reuse ${p.entry} — ${p.guidance}`),
     field("Docs", g.relevantDocs),
     g.architecture ? "ARCH: " + g.architecture : "",
@@ -75,6 +77,7 @@ export function formatImpact(i: ImpactResult): string {
   return compact([i.partial ? "Partial impact (time budget reached)" : "", i.target, field("Direct", refs(i.directCallers)),
     field("Test dependencies (static)", i.dependencyTests ?? i.relatedTests),
     field("Test candidates (name only)", i.namedTests ?? []), field("Files", i.affectedFiles),
+    i.coChanged ? "CO-CHANGED: "+i.coChanged : "",
     field("Indirect", refs(i.transitiveCallers)),
     field("Patterns", i.affectedPatterns.map(p => p.entry))], 2000);
 }
