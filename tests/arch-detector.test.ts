@@ -85,3 +85,47 @@ it("detects Spring Boot, Rails, Laravel and Symfony from scoped manifests", () =
     for(const name of ["Spring Boot","Laravel","Symfony","Rails"]) assert(guide.architecture.includes(name),name);
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
+
+it("detects SvelteKit from its manifest, keeps routes apart from lib, and skips the UI label", t => {
+  const opts = solution(t, {"package.json":JSON.stringify({devDependencies:{"@sveltejs/kit":"*","svelte":"*"}}),
+    "src/routes/+page.svelte":"<h1>Home</h1>",
+    "src/routes/+layout.svelte":"<nav/>",
+    "src/lib/Card.svelte":"<article/>",
+    "src/lib/stores/counter.ts":"export const count = 0;",
+    "src/lib/components/Button.svelte":"<button/>",
+    "src/lib/hooks/useThing.ts":"export const thing = 1;"});
+  const files = ["src/routes/+page.svelte","src/routes/+layout.svelte","src/lib/Card.svelte",
+    "src/lib/stores/counter.ts","src/lib/components/Button.svelte","src/lib/hooks/useThing.ts"];
+  const profile = detectArchitecture(opts.projectRoot, files, ["package.json"]);
+  assert.ok(profile.architectures.includes("SvelteKit"), "SvelteKit architecture");
+  assert.ok(profile.frameworks.includes("SvelteKit"), "SvelteKit framework signal");
+  assert.ok(profile.boundaries.some(b => /routes.*lib/i.test(b)), "routes must not import lib internals from pages? boundary recorded");
+  assert.ok(!profile.architectures.includes("Component UI"), "SvelteKit folders must not emit the generic Component UI label");
+});
+
+it("detects SvelteKit from route conventions alone, without the package dependency", t => {
+  // A worktree can have routes before package.json is edited, or be a slice of one.
+  const opts = solution(t, {
+    "src/routes/+page.svelte": "<h1>Home</h1>",
+    "src/routes/+layout.svelte": "<nav/>",
+    "src/routes/about/+page.ts": "export const load = () => ({});",
+    "src/routes/api/items/+server.js": "export function GET() {}"
+  });
+  const files = ["src/routes/+page.svelte", "src/routes/+layout.svelte",
+    "src/routes/about/+page.ts", "src/routes/api/items/+server.js"];
+  const profile = detectArchitecture(opts.projectRoot, files, []);
+  assert.ok(profile.architectures.includes("SvelteKit"), "route conventions alone identify SvelteKit");
+  assert.ok(profile.boundaries.some(b => /routes.*lib/i.test(b)),
+    "the routes/lib boundary applies without @sveltejs/kit in package.json");
+  assert.ok(!profile.architectures.includes("Component UI"));
+});
+
+it("recognises every SvelteKit route file convention, not only page and layout svelte", t => {
+  for (const file of ["src/routes/about/+page.ts", "src/routes/about/+layout.ts",
+    "src/routes/about/+layout.server.ts", "src/routes/api/+server.js",
+    "src/routes/a/+server.ts", "src/routes/b/+error.svelte"]) {
+    const opts = solution(t, { [file]: "export const x = 1;" });
+    const profile = detectArchitecture(opts.projectRoot, [file], []);
+    assert.ok(profile.architectures.includes("SvelteKit"), "not detected: " + file);
+  }
+});

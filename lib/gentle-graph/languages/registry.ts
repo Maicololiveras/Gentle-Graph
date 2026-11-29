@@ -16,7 +16,7 @@ const languages: Array<[string, string[], RegExp | null]> = [
   ["java", [".java"], /(?:^|\/)src\/test\/|(?:Tests?|IT)\.java$/i],
   ["php", [".php"], /Test\.php$|(?:^|\/)tests\//i],
   ["ruby", [".rb"], /_(?:spec|test)\.rb$/],
-  ["svelte", [".svelte"], /\.(?:spec|test)\.svelte$/],
+  ["svelte", [".svelte"], /\.(?:spec|test)\.svelte$|(?:^|\/)(?:tests|__tests__)\//],
   ["cpp", [".c",".h",".cpp",".hpp",".cc"], /_test\.(?:c|cpp|cc)$/i],
   ["kotlin", [".kt",".kts"], /Test\.kt$/],
   ["swift", [".swift"], /Tests\.swift$/],
@@ -33,15 +33,23 @@ export function languageForExtension(ext: string) {
   return byExtension.get(ext.toLowerCase());
 }
 function metadata(file: string) {
+  // Runes modules (`foo.svelte.ts`) end in `.ts` but belong to Svelte semantics,
+  // so they must be routed before the extension lookup. Resolved lazily, like
+  // every other adapter, so a pure TypeScript repo never loads svelte.ts.
+  if (/\.svelte\.[cm]?[jt]s$/i.test(file)) return {id: "svelte", test: /\.(?:test|spec)\.svelte(?:\.[cm]?[jt]s)?$|(?:^|\/)(?:tests|__tests__)\//i};
   return languageForExtension(path.posix.extname(file));
 }
 function loadAdapter(id: string): LanguageAdapter {
   let adapter = loaded.get(id);
   if (!adapter) {
+    // Svelte reuses the TypeScript parser. Load TypeScript first, then hand it
+    // over, so the two modules never require each other mid-load.
+    if (id === "svelte") loadAdapter("typescript");
     const module = require("./" + (id === "xaml" ? "csharp" : id) + ".ts");
     if (id === "typescript") lexicalTS = module.lexicalTS;
     adapter = module[id];
     loaded.set(id, adapter);
+    if (id === "svelte") module.useTypeScriptAdapter(loaded.get("typescript")!);
   }
   return adapter;
 }

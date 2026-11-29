@@ -26,7 +26,7 @@ function readSmall(root: string, file: string) {
 export interface ArchitectureCache {fingerprint?:string; profile?:ArchitectureProfile}
 export function detectArchitecture(root: string, knownFiles: string[], manifests: string[], signals: string[] = [], session?:ArchitectureCache): ArchitectureProfile {
   const inventory = knownFiles.join("\n");
-  const hash = createHash("sha256").update("gentle-profile-v2\0").update(inventory).update("\0" + signals.join("|"));
+  const hash = createHash("sha256").update("gentle-profile-v3\0").update(inventory).update("\0" + signals.join("|"));
   const contents = manifests.map(file => {
     const text = readSmall(root, file);
     hash.update("\0" + file + "\0" + text);
@@ -113,14 +113,23 @@ export function detectArchitecture(root: string, knownFiles: string[], manifests
     [/^ReactiveUI(?:\.|$)/i,"ReactiveUI"], [/^Caliburn\.Micro/i,"Caliburn.Micro"],
     [/^MediatR(?:\.|$)/i,"MediatR"], [/EntityFrameworkCore/i,"EntityFrameworkCore"],
     [/^react$/,"React"], [/^next$/,"Next.js"], [/^@angular\/core$/,"Angular"],
-    [/^@nestjs\/core$/,"NestJS"], [/^FastAPI$/i,"FastAPI"], [/^Django$/i,"Django"]
+    [/^@nestjs\/core$/,"NestJS"], [/^@sveltejs\/kit$/,"SvelteKit"], [/^svelte$/,"Svelte"], [/^FastAPI$/i,"FastAPI"], [/^Django$/i,"Django"]
   ] as const) if ([...packages].some(pkg => pattern.test(pkg))) profile.frameworks.push(label);
   for (const name of ["Spring Boot","Laravel","Symfony","Rails","Ktor","Android","SwiftUI","Flutter","BLoC","Riverpod"]) if(packages.has(name)) profile.frameworks.push(name);
   if (signals.includes("SwiftUI") && !profile.frameworks.includes("SwiftUI")) profile.frameworks.push("SwiftUI");
   if (profile.frameworks.includes("SwiftUI") && /ViewModel\.swift$/im.test(inventory)) arch.push("SwiftUI MVVM");
   if (packages.has("Android") && /ViewModel\.kt$/im.test(inventory)) arch.push("Android MVVM");
   if (signals.includes("Spring Boot") && !profile.frameworks.includes("Spring Boot")) profile.frameworks.push("Spring Boot");
-  if (/(?:^|\/)routes\/(?:[^\n]*\/)?\+(?:page(?:\.server\.ts|\.svelte)|layout\.svelte)$/m.test(inventory)) arch.push("SvelteKit");
+  // Every SvelteKit route convention, including the plain `.ts`/`.js` modules that
+  // carry no Svelte code: `+page.{svelte,ts,js}`, `+layout.*`, `+server.*`, `+error.*`.
+  const svelteRouteConvention = /(?:^|\/)routes\/(?:[^\n]*\/)?\+(?:page|layout|server|error)(?:\.server)?\.[cm]?[jt]s$|(?:^|\/)routes\/(?:[^\n]*\/)?\+(?:page|layout|error)\.svelte$/m.test(inventory);
+  if (svelteRouteConvention || profile.frameworks.includes("SvelteKit")) arch.push("SvelteKit");
+  // SvelteKit owns the routes/lib split; a `components` + `hooks`/`stores` layout
+  // inside src/lib is the framework's own shape, not the generic UI label. Route
+  // conventions are enough evidence: a worktree can have routes before its
+  // package.json is edited, or be a slice of a larger repo.
+  const svelteKit = profile.frameworks.includes("SvelteKit") || svelteRouteConvention;
+  if (svelteKit) profile.boundaries.push("src/routes compone la app; src/lib guarda módulos reutilizables y no debe importar desde src/routes");
   if (/\.xaml$/im.test(inventory)) {
     if (has("viewmodel","viewmodels") || signals.includes("MVVM") || /(?:VM|ViewModel)\.cs$/m.test(inventory)) arch.push("WPF MVVM");
     else if (has("presenters")) arch.push("WPF MVP");
@@ -132,7 +141,7 @@ export function detectArchitecture(root: string, knownFiles: string[], manifests
   const webEvidence = profile.frameworks.includes("NestJS") || contents.some(m => /Microsoft\.NET\.Sdk\.Web|Microsoft\.AspNetCore\.Mvc/i.test(m.text));
   if (has("controllers") && has("services") && (!/\.xaml$/im.test(inventory) || webEvidence)) arch.push(profile.frameworks.includes("NestJS") ? "NestJS Modules" : "MVC");
   if (["pages","widgets","features","entities","shared"].every(d => dirs.has(d))) arch.push("Feature-Sliced Design");
-  if (has("components") && has("hooks","stores")) arch.push("Component UI");
+  if (has("components") && has("hooks","stores") && !svelteKit) arch.push("Component UI");
   if (has("routers") && has("schemas") && profile.frameworks.includes("FastAPI")) arch.push("FastAPI routers");
   if (profile.frameworks.includes("Django") && /(?:^|\/)apps\.py$/m.test(inventory)) arch.push("Django apps");
   if (has("cmd") && has("internal","pkg")) arch.push("Go standard layout");

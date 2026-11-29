@@ -2,6 +2,7 @@ import { parseWithCompilerWorker } from "../compiler-client.ts";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { findBraceBlockEnd, sourceFile } from "./lexer-core.ts";
+import { routeFileNamespace } from "./svelte-routes.ts";
 import type { LanguageAdapter } from "./types.ts";
 import type { SymbolKind } from "../types.ts";
 
@@ -55,7 +56,13 @@ export function lexicalTS(file: string, content: string) {
       }
     }
   });
+  attachRoute(file, result, add, lines.length-1);
   return result;
+}
+
+function attachRoute(file:string,result:ReturnType<typeof sourceFile>["result"],add:ReturnType<typeof sourceFile>["add"],end:number){
+  const route=routeFileNamespace(file);
+  if(route){result.namespace=route;add(route,"class",0,end,false,[]);}
 }
 
 function resolveModulePath(base: string, files: Set<string>) {
@@ -94,7 +101,7 @@ export const typescript: LanguageAdapter = {
     const remote = parseWithCompilerWorker(file, content);
     if (remote) return remote;
     const ts = workspaceCompiler(root);
-    if (!ts) return lexicalTS(file, content);
+    if (!ts) return lexicalTS(file,content);
     const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, false);
     const { result, add } = sourceFile(file, content, language(file));
     const locals=new Set<string>(), imports=new Set<string>();
@@ -150,6 +157,10 @@ export const typescript: LanguageAdapter = {
       else if (ts.isVariableStatement(n)) for (const d of n.declarationList.declarations)
         if (d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))) record(n, d.name.getText(sf), "const", exp);
     }
+    // A SvelteKit server module belongs to its route even though it is plain TS.
+    // Declaring the route as a symbol makes one route resolve to every file that
+    // implements it (page, layout, server) instead of three unrelated files.
+    attachRoute(file,result,add,sf.getLineAndCharacterOfPosition(sf.end).line);
     return result;
   }
 };
