@@ -86,7 +86,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
           const candidates = key ? byName.get(key) : undefined;
           const nearby = () => {
             const imports=new Set(index.files[node.file].imports.map(spec=>resolveImport(node.file,spec,scope.paths,resolved)));
-            return candidates?.filter(c=>c.kind==="method" && (c.file===node.file || imports.has(c.file)));
+            return candidates?.filter(c=>imports.has(c.file) || c.kind==="method" && c.file===node.file);
           };
           const possible = node.localCallees?.includes(callName) ? candidates?.filter(c=>c.file===node.file)
             : node.importCallees && !node.importCallees.includes(callName) ? nearby() : candidates;

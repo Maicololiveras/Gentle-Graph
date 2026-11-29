@@ -250,7 +250,7 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
 }
 
 const aliasRevisions=new WeakMap<GraphIndex,string>();
-function discoverScope(projectRoot: string, options: boolean | { scope?:string; fullSync?: boolean; inventory?: ReturnType<typeof gitInventory>; dirty?: string[]; refresh?: boolean } = {}) {
+function discoverScope(projectRoot: string, options: boolean | { scope?:string; guidePreview?:boolean; fullSync?: boolean; inventory?: ReturnType<typeof gitInventory>; dirty?: string[]; refresh?: boolean } = {}) {
   const root = path.resolve(projectRoot);
   const index = loadGraphIndex(root);
   const requested=typeof options==="object"?options.scope:undefined;
@@ -275,7 +275,7 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
     if(prefix===".." || prefix.startsWith("../") || path.win32.isAbsolute(prefix))throw new Error("Scope must be inside the project");
     const inside=(file:string)=>prefix==="." || file===prefix || file.startsWith(prefix+"/");
     const local:GraphIndex={version:index.version,projectRoot:root,updatedAt:"",files:Object.create(null)};
-    const {stats}=indexSpecificFiles(root,knownFiles.filter(inside),{index:local,paths:new Set(knownFiles),followImports:1,deferSave:new Set()});
+    const {stats}=indexSpecificFiles(root,knownFiles.filter(inside),{index:local,paths:new Set(knownFiles),preview:typeof options==="object"&&options.guidePreview,followImports:1,deferSave:new Set()});
     const paths=new Set(Object.keys(local.files));
     return {index:local,paths,knownFiles:[...paths],tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
       manifests:manifests.filter(inside),dirty:[],mode:"full" as const,stats};

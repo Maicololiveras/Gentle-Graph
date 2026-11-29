@@ -170,6 +170,11 @@ function lazyFile(s:Store,index:GraphIndex,file:string,mtime:number){
     catch(error){if(!nested)s.db.exec("ROLLBACK");throw error;}
   }});
 }
+function parserMtime(row:Record<string,unknown>){
+  // Revisit old component and route nodes even if their source mtime is stable.
+  if(/\.svelte(?:\.[cm]?[jt]s)?$|(?:^|\/)\+(?:page|layout|error|server)(?:\.server)?\.[cm]?[jt]s$/.test(String(row.path)) && !String(row.sha256).startsWith("svelte2:"))return NaN;
+  return Number(row.mtime_ms);
+}
 function revision(s:Store){return Number(s.sql("SELECT coalesce(max(revision),0) AS rev FROM changes").get().rev);}
 export function readSqlIndex(root:string):GraphIndex{
   const s=open(root);
@@ -177,8 +182,8 @@ export function readSqlIndex(root:string):GraphIndex{
   timestamps.set(index,new Map());
   s.db.exec("BEGIN");
   try{
-    for(const row of s.sql("SELECT path,mtime_ms FROM files ORDER BY rowid").iterate())
-      lazyFile(s,index,String(row.path),Number(row.mtime_ms));
+    for(const row of s.sql("SELECT path,mtime_ms,sha256 FROM files ORDER BY rowid").iterate())
+      lazyFile(s,index,String(row.path),parserMtime(row));
     revisions.set(index,revision(s));
     index.updatedAt=String(s.sql("SELECT updatedAt FROM metadata").get()?.updatedAt??new Date(0).toISOString());
     s.db.exec("COMMIT");return index;

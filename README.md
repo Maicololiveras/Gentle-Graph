@@ -46,7 +46,7 @@ Ordinary guide output is capped at 1,199 characters. Set `includeSnippets: true`
 
 The architecture guide combines directories, manifests and indexed symbols. In .NET solutions it also reads project and package references from `.csproj` files. Project contracts and registered patterns take precedence over inferred boundaries. In SvelteKit, a `@sveltejs/kit` or `svelte` dependency and the `+page`, `+layout`, `+server` or `+error` route conventions both supply evidence, and the guide records the `src/routes` / `src/lib` boundary instead of the generic component label. In WPF, follow the binding through its DataContext and command registration. A test that calls a calculation helper gives evidence about that helper. Verify the command's own execution, enablement and binding separately.
 
-SvelteKit limitations: virtual modules (`$app/*`, `$env/*`, `$service-worker`) resolve to nothing because they do not exist in the checkout, and a custom alias declared in `svelte.config.js` stays unresolved because the import hook receives no project root. Components used only through `<svelte:component>` or a dynamic `this` expression cannot be inferred statically.
+SvelteKit limitations: virtual modules (`$app/*`, `$env/*`, `$service-worker`) resolve to nothing because they do not exist in the checkout, and computed aliases in Svelte configuration cannot be resolved statically. Components used only through `<svelte:component>` or a dynamic `this` expression cannot be inferred statically.
 
 ## Indexing and storage
 

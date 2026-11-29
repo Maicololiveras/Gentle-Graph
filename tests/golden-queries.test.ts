@@ -80,3 +80,28 @@ for(const [ext,entry,helper,testFile] of samples){
     });
   }
 }
+
+it("resolves the local JS, Go and Cargo packages from static manifests",t=>{
+  const root=fixture(t,{
+    "jsconfig.json":'{"compilerOptions":{"baseUrl":"src","paths":{"@app/*":["modules/*"]}}}',
+    "src/main.js":'import {ping} from "@app/utils";',
+    "src/modules/utils.js":"export function ping(){}",
+    "go.mod":"module example.com/shop\n",
+    "cmd/main.go":'package main\nimport "example.com/shop/tax"\nfunc Main(){}',
+    "tax/rates.go":"package tax\nfunc Rate(){}",
+    "Cargo.toml":'[workspace]\nmembers = ["crates/*"]',
+    "crates/billing/Cargo.toml":'[package]\nname = "billing-core"\nversion = "1"',
+    "crates/billing/src/lib.rs":"pub fn charge() {}",
+    "crates/cart/Cargo.toml":'[package]\nname = "cart"',
+    "crates/cart/src/lib.rs":"use billing_core::charge;\npub fn cart() {}",
+    "excluded/Cargo.toml":'[package]\nname="extra"',
+    "excluded/src/lib.rs":"pub fn absent() {}",
+  });
+  const {paths}=syncGraphIndex(root);
+  for(const [file,spec,expected] of [
+    ["src/main.js","@app/utils","src/modules/utils.js"],
+    ["cmd/main.go","example.com/shop/tax","tax/rates.go"],
+    ["crates/cart/src/lib.rs","billing_core::charge","crates/billing/src/lib.rs"],
+    ["crates/cart/src/lib.rs","extra::absent",null]
+  ])assert.equal(resolveImport(file,spec,paths,root),expected,spec);
+});

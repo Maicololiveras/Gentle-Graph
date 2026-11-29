@@ -7,6 +7,7 @@ const configs = ["tsconfig.json","jsconfig.json","svelte.config.js","svelte.conf
 const roots = new Map<string, Profile>();
 type Rule = {owner:string; pattern:string; targets:string[]; language:"js"|"go"|"rust"};
 type Profile = {stamp:string; configs:string[]; rules:Rule[]};
+export function currentAliasStamp(root:string){return roots.get(root)?.stamp??"[]";}
 export function isAliasConfig(file:string) { return configs.includes(posix.basename(file)); }
 export function profileData(root:string) {
   try { return JSON.parse(fs.readFileSync(path.join(root,".gentle-graph/profile.json"),"utf8")); }

@@ -152,7 +152,11 @@ export function gitWorkspaceInventory(root: string): Inventory | null {
       return {files: untracked.length ? tracked.concat(untracked) : tracked, untracked, dirty: [...new Set([...staged,...remaining,...untracked])].filter(isIndexableFile)};
     }
   }
-  const rows = gitPathsSync(root, ["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."]);
+  // In large clean checkouts Git can collapse untracked directories. Only
+  // enumerate their contents when status actually reports such a directory.
+  let rows = gitPathsSync(root, ["status","--porcelain=v1","-z","--no-renames","--untracked-files=normal","--","."]);
+  if(rows?.some(row=>row.startsWith("?? ") && row.endsWith("/")))
+    rows=gitPathsSync(root, ["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."]);
   if (rows === null) return null;
   const dirty: string[] = [], untracked: string[] = [];
   for (const row of rows) {

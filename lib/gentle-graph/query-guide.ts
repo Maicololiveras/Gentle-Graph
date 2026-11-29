@@ -18,7 +18,7 @@ export function graphGuide(
   options: { projectRoot?: string; scope?:string; limit?: number; includeSnippets?: boolean } = {}
 ): GuideRecommendation {
   const resolved = path.resolve(options.projectRoot ?? process.cwd());
-  return guideFromScope(intent,options,resolved,syncGraphIndex(resolved,{scope:options.scope}));
+  return guideFromScope(intent,options,resolved,syncGraphIndex(resolved,{scope:options.scope,guidePreview:!options.includeSnippets}));
 }
 function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>){
     const tokens = words.includes("configuration") ? [...words, "config"] : words;

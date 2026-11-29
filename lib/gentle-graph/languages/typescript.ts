@@ -109,7 +109,7 @@ export const typescript: LanguageAdapter = {
       if(declaration.name?.text) locals.add(declaration.name.text);
       if(ts.isVariableStatement(declaration))
         for(const binding of declaration.declarationList.declarations) if(binding.name?.text) locals.add(binding.name.text);
-      if(ts.isImportDeclaration(declaration)){
+      if(ts.isImportDeclaration(declaration) && declaration.moduleSpecifier.text.startsWith(".")){
         const clause=declaration.importClause;
         if(clause?.name)imports.add(clause.name.text);
         for(const binding of clause?.namedBindings?.elements??[])imports.add(binding.name.text);
