@@ -10,7 +10,7 @@ function ts(): TSAdapter {
   if (!injected) throw new Error("The Svelte adapter needs the TypeScript adapter; the registry must call useTypeScriptAdapter first.");
   return injected;
 }
-import { extractCalls, sourceFile } from "./lexer-core.ts";
+import { extractCalls, stripCommentsAndStrings, sourceFile } from "./lexer-core.ts";
 import { routeNamespace } from "./svelte-routes.ts";
 import type { CodeSymbol, SymbolKind } from "../types.ts";
 import type { LanguageAdapter } from "./types.ts";
@@ -33,57 +33,55 @@ const snippetOpen = /\{#snippet\s+([\w$]+)/g;
 const renderTag = /\{@render\s+([\w$]+)/g;
 const namedSlot = /<slot\b[^>]*?\bname\s*=\s*["']([^"']+)["'][^>]*>/g;
 const defaultSlot = /<slot\b(?![^>]*?\bname\s*=)[^>]*>/g;
-// A handler value may be an expression or a block: `{() => { go(); }}`. Capture
-// to the end of the attribute so callees inside a block are still read.
-const svelte4Event = /\bon:[a-z]+(?:\|[a-z]+)*\s*=\s*\{/gi;
-const svelte5Event = /\bon(?:click|dblclick|input|change|submit|reset|keydown|keyup|keypress|focus|blur|mouseover|mouseenter|mouseleave|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend|scroll|contextmenu)\s*=\s*\{/gi;
-const handlerWord = /[A-Za-z_$]\w*/g;
-const handlerIgnored = new Set(["event", "target", "value", "true", "false", "null", "undefined", "preventDefault", "stopPropagation"]);
-const legacyProp = /^\s*export\s+let\s+([\w$]+)\s*(?::[^=;\n]+)?(?:=|;|$)/gm;
-const dispatchCall = /\bdispatch\s*\(\s*["']([\w$-]+)["']/g;
-// A component tag with its attribute list. `[^>]*` already spans newlines, so
-// multi-line attributes are read; `<` is excluded so a tag cannot swallow the
-// next one.
-const componentTagWithAttrs = /<([A-Z]\w*(?:\.\w+)*)\b((?:[^<>]|=>)*)>/g;
-// Everything that is markup rather than prose: one tag and its attributes.
-// A `{...}` expression may contain `>` (from `=>`) or a nested block, so the
-// tag is scanned with brace awareness instead of a character class.
-function markupTags(template: string): string[] {
-  const tags: string[] = [];
-  for (let i = 0; i < template.length; i++) {
-    if (template[i] !== "<") continue;
-    if (!/[A-Za-z]/.test(template[i + 1] ?? "")) continue;
-    let depth = 0, end = -1;
-    for (let j = i + 1; j < template.length; j++) {
-      const c = template[j];
-      if (c === "{") depth++;
-      else if (c === "}") depth--;
-      else if (c === ">" && depth <= 0) { end = j; break; }
-      else if (c === "<" && depth <= 0) break;
+// Scan attributes only at tag level; quoted text and balanced expressions
+// can contain both angle brackets and text that looks like another attribute.
+function readTags(template:string){
+  const tags:{name:string;attrs:{key:string;value:string}[]}[]=[];
+  const tag=/<([A-Za-z][\w.:$-]*)/g;
+  const attribute=/[^\s=/>{"']+/y;
+  for(let m; (m=tag.exec(template));){
+    let i=tag.lastIndex;
+    const attrs:{key:string;value:string}[]=[];
+    function value(){
+      const start=i, first=template[i++];
+      let depth=Number(first==="{"), quote=depth?"":first;
+      while(i<template.length){
+        const ch=template[i++];
+        if(quote){if(ch==="\\")i++;else if(ch===quote){quote="";if(!depth)break;}continue;}
+        if(ch==="'"||ch==='"'||ch.charCodeAt(0)===96)quote=ch;
+        else if(ch==="{")depth++;
+        else if(ch==="}"&&!--depth)break;
+      }
+      return template.slice(start+1,i-1);
     }
-    if (end > 0) { tags.push(template.slice(i, end + 1)); i = end; }
+    while(i<template.length){
+      const c=template[i];
+      if(c===">"){i++;break;}
+      if(c==="<")break;
+      if(c==="{"){const key=value().trim();if(/^[\w$]+$/.test(key))attrs.push({key,value:key});continue;}
+      attribute.lastIndex=i;
+      const key=attribute.exec(template)?.[0];
+      if(!key){i++;continue;}
+      i=attribute.lastIndex;
+      while(/\s/.test(template[i]??""))i++;
+      let expression="";
+      if(template[i]==="="){
+        i++;while(/\s/.test(template[i]??""))i++;
+        if(["{","'",'"'].includes(template[i]))expression=value();
+        else while(i<template.length&&!/[\s>]/.test(template[i]))i++;
+      }
+      attrs.push({key,value:expression});
+    }
+    tags.push({name:m[1],attrs});tag.lastIndex=i;
   }
   return tags;
 }
-const propAttribute = /(?:^|\s)(?:bind:)?([a-zA-Z_$][\w$-]*)\s*=/g;
-// Shorthand: `<Card {session} />` is sugar for `<Card session={session} />`.
-const shorthandProp = /(?:^|\s)\{([a-zA-Z_$][\w$]*)\}/g;
-// A bare attribute is a boolean prop: `<Card highlighted />`. Directives
-// (`on:`, `bind:`, `use:`, `class:`, `transition:`, `in:`, `out:`, `animate:`,
-// `let:`, `style:`) are not props.
-const booleanProp = /(?:^|\s)([a-zA-Z_$][\w$-]*)(?=\s|\/?$)/g;
-// Any Svelte directive or event binding (`on:click`, `onclick`, `bind:value`,
-// `use:x`, `class:y`, `style:z`) is behaviour, never a data prop.
-const directive = /^(?:on|bind|use|class|transition|in|out|animate|let|style):/;
-const eventBinding = /^(?:on:|on(?:click|dblclick|input|change|submit|reset|keydown|keyup|keypress|focus|blur|mouseover|mouseenter|mouseleave|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend|scroll|contextmenu)$)/i;
-// Component event listeners: `on:choose` or `on:choose|once`.
-const componentEventAttribute = /(?:^|\s)on:([\w$-]+)/g;
 
 // One group per rune family, first occurrence wins for the aggregate symbol.
 const runeFamilies = ["props", "state", "derived", "effect", "inspect", "bindable", "host"] as const;
 const runeCall = new RegExp("\\$(" + runeFamilies.join("|") + ")(?:\\.(\\w+))?\\s*\\(", "g");
 const propsDecl = /(?:let|const|var)\s+\{([^}]*)\}\s*(?::[^=]+)?=\s*\$props\s*\(/;
-const bindingDecl = new RegExp("(?:let|const|var)\\s+(\\w+)\\s*(?::[^=]+)?=\\s*\\$(" + runeFamilies.join("|") + ")", "g");
+const bindingDecl = new RegExp("(?:\\b(?:let|const|var)\\s+|,\\s*)(\\w+)\\s*(?::[^=]+)?=\\s*\\$(" + runeFamilies.join("|") + ")", "g");
 
 export function componentName(file: string): string {
   return path.posix.basename(file).replace(runesModule, "").replace(/\.svelte$/i, "");
@@ -129,7 +127,7 @@ export const svelte: LanguageAdapter = {
       result.imports.push(...parsed.imports);
       result.exports.push(...parsed.exports);
       for (const symbol of parsed.symbols) result.symbols.push({ ...symbol, file, id: file + "#" + symbol.name });
-      recordRunes(add, name, commented);
+      recordRunes(add,name,content,false);
       return result;
     }
 
@@ -139,37 +137,40 @@ export const svelte: LanguageAdapter = {
     for (const match of withoutStyles.matchAll(scriptBlock)) {
       const start = (match.index ?? 0) + match[0].indexOf(">") + 1;
       const padding = "\n".repeat(lineAt(withoutStyles, start));
+      recordRunes(add,name,padding+match[1],true);
       const parsed = ts().parse(root, file + ".ts", padding + match[1]);
       result.imports.push(...parsed.imports);
       result.exports.push(...parsed.exports);
       for (const symbol of parsed.symbols) result.symbols.push({ ...symbol, file, id: file + "#" + symbol.name });
     }
 
-    const calls: string[] = [...new Set([...template.matchAll(componentTag)].map(m => m[1]))];
-    addRenders(template, calls);
-    addEventHandlers(template, calls);
-    addSnippets(template, calls, file, result.symbols);
-    addSlots(template, name, add);
-    // Runes live inside `<script>`, which the template mask blanks.
-    recordRunes(add, name, commented);
+    const tags=readTags(template);
+    const edges=new Set<string>();
+    const aliases=componentAliases(commented,template);
+    for(const {name:tag,attrs} of tags){
+      const component=/^[A-Z]/.test(tag)?aliases.get(tag)??tag:undefined;
+      if(component)edges.add(component);
+      for(const {key,value} of attrs){
+        if(/^on(?::|[a-z])/.test(key)){
+          const body=stripCommentsAndStrings(value,"typescript").trim();
+          const direct=body.match(/^(?:[\w$]+\.)*([\w$]+)$/);
+          if(direct)edges.add(direct[1]);
+          for(const call of extractCalls(body,""))edges.add(call);
+        }
+        if(!component)continue;
+        if(key.startsWith("on:"))edges.add(component+".event."+key.slice(3).split("|")[0]);
+        else if(key.startsWith("bind:")&&key!=="bind:this")edges.add(component+".prop."+key.slice(5));
+        else if(!key.includes(":"))edges.add(component+".prop."+key);
+      }
+    }
+    const calls=[...edges];
+    addRenders(template,calls);
+    addSnippets(template,calls,file,result.symbols);
+    addSlots(template,name,add);
     const namespace = routeNamespace(file);
     result.namespace = namespace;
     const end = lastContentLine(content);
     add(name, "class", 0, end, true, calls);
-    // A prop passed inline makes this component a caller of that prop, so a
-    // consumer becomes an edge to the exact contract it uses, not just the file.
-    const body = result.symbols.find(s => s.name === name && s.kind === "class");
-    // A component may be imported under a local alias: `import Tarjeta from
-    // "./Card.svelte"` renders as <Tarjeta> but declares `Card.prop.title`. Map
-    // the tag back to the filename-derived name so the contract edge resolves.
-    const aliases = componentAliases(commented, template);
-    const declared = (tag: string) => aliases.get(tag) ?? tag;
-    if (body) for (const [target, props] of inlineProps(template))
-      for (const prop of props) body.calls.push(declared(target) + ".prop." + prop);
-    // Listening to a dispatched event is the other half of the contract: the
-    // consumer becomes a caller of `Component.event.name`.
-    if (body) for (const [target, events] of inlineEvents(template))
-      for (const event of events) body.calls.push(declared(target) + ".event." + event);
     // The route itself becomes addressable, so a page, its layout and its server
     // module all resolve to one queryable node instead of three unrelated files.
     // The route is a queryable identity, not a source-level export: a module's
@@ -183,66 +184,20 @@ function addRenders(template: string, calls: string[]) {
   for (const match of template.matchAll(renderTag)) if (!calls.includes(match[1])) calls.push(match[1]);
 }
 
-function addEventHandlers(template: string, calls: string[]) {
-  // Only markup carries handlers. Scanning prose would read "on:click={fake}"
-  // written inside a paragraph as a real binding.
-  const markup = markupTags(template).join("\n");
-  for (const pattern of [svelte4Event, svelte5Event])
-    for (const match of markup.matchAll(pattern)) {
-      // The pattern ends on the opening brace, so `expressionAt` starts there.
-      const body = expressionAt(markup, (match.index ?? 0) + match[0].length - 1);
-      for (const word of (body.match(handlerWord) ?? []))
-        if (!handlerIgnored.has(word) && !calls.includes(word)) calls.push(word);
-    }
-}
-
-// Returns the text inside the brace starting at `open`, honouring nesting.
-function expressionAt(text: string, open: number): string {
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    if (text[i] === "{") depth++;
-    else if (text[i] === "}" && --depth === 0) return text.slice(open + 1, i);
-  }
-  return text.slice(open + 1);
-}
-
 function addSnippets(template: string, calls: string[], file: string, symbols: CodeSymbol[]) {
-  for (const match of template.matchAll(snippetOpen)) {
-    const start = match.index ?? 0;
-    const bodyStart = template.indexOf("}", start);
-    const end = matchingSnippetEnd(template, bodyStart + 1);
-    const body = template.slice(bodyStart + 1, end);
-    const snippetCalls = extractCalls(body, match[1]).filter(call => call !== "render");
-    const firstLine = template.indexOf("\n", start);
-    symbols.push({
-      id: file + "#" + match[1], name: match[1], kind: "function", file, exported: false,
-      line: lineAt(template, start) + 1, endLine: lineAt(template, end) + 1,
-      signature: template.slice(start, Math.min(firstLine < 0 ? template.length : firstLine, start + 160)).trim(),
-      calls: snippetCalls
-    });
-    if (!calls.includes(match[1])) calls.push(match[1]);
+  const stack:{name:string;start:number;line:number;calls:Set<string>}[]=[];
+  const tokens=/\{#snippet\s+([\w$]+)[^}]*\}|\{\/snippet\}|([\w$]+)\s*\(/g;
+  let offset=0,line=1;
+  for(const m of template.matchAll(tokens)){
+    while(offset<m.index){if(template.charCodeAt(offset++)===10)line++;}
+    if(m[1])stack.push({name:m[1],start:m.index,line,calls:new Set()});
+    else if(m[2])stack.at(-1)?.calls.add(m[2]);
+    else {
+      const node=stack.pop();if(!node)continue;
+      symbols.push({id:file+"#"+node.name,name:node.name,kind:"function",file,exported:false,line:node.line,endLine:line,
+        signature:template.slice(node.start,Math.min(node.start+160,m.index)).split("\n")[0],calls:[...node.calls]});
+    }
   }
-}
-
-// Nested snippets are rare but legal: count opens and closes instead of
-// stopping at the first terminator.
-function matchingSnippetEnd(template: string, from: number): number {
-  let depth = 1;
-  let index = from;
-  const open = /\{#snippet\b/g;
-  const close = /\{\/snippet\}/g;
-  while (depth > 0) {
-    open.lastIndex = index;
-    close.lastIndex = index;
-    const nextOpen = open.exec(template);
-    const nextClose = close.exec(template);
-    if (!nextClose) return template.length;
-    if (nextOpen && nextOpen.index < nextClose.index) { depth++; index = nextOpen.index + nextOpen[0].length; continue; }
-    depth--;
-    index = nextClose.index + nextClose[0].length;
-    if (depth === 0) return nextClose.index;
-  }
-  return template.length;
 }
 
 function addSlots(template: string, component: string, add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown) {
@@ -258,83 +213,61 @@ function addSlots(template: string, component: string, add: (name: string, kind:
 
 // Svelte 5 runes carry the reactive contract of a component. They are recorded
 // per family plus one symbol per binding, all with real source lines.
-function recordRunes(add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown, component: string, scannable: string) {
-  // A rune inside a comment is not a rune. Only comments are masked: masking
-  // strings too would erase `dispatch("name")` payloads and every literal the
-  // event and prop readers depend on.
-  scannable = scannable.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, " "))
-    .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, (m, lead) => lead + " ".repeat(m.length - lead.length));
+function recordRunes(add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown, component: string, original: string, isComponent:boolean) {
+  const scannable=stripCommentsAndStrings(original,"typescript");
+  const offsets=[0];
+  for(let i=0;i<original.length;i++)if(original.charCodeAt(i)===10)offsets.push(i+1);
+  const lineFor=(offset:number)=>{
+    let lo=0,hi=offsets.length;
+    while(lo+1<hi){const mid=(lo+hi)>>>1;if(offsets[mid]<=offset)lo=mid;else hi=mid;}
+    return lo;
+  };
   const firstLine = new Map<string, number>();
   for (const match of scannable.matchAll(runeCall)) {
     const family = match[1];
-    if (!firstLine.has(family)) firstLine.set(family, lineAt(scannable, match.index ?? 0));
+    if (!firstLine.has(family)) firstLine.set(family, lineFor(match.index));
   }
-  const props = propsDecl.exec(scannable);
-  if (props) firstLine.set("props", Math.min(firstLine.get("props") ?? Number.MAX_SAFE_INTEGER, lineAt(scannable, props.index)));
+  const props=isComponent && /(?:let|const|var)\s+\{/.exec(scannable);
+  const keys:string[]=[];
+  if(props){
+    let depth=0,start=props.index+props[0].length;
+    for(let i=start;i<scannable.length;i++){
+      const c=scannable[i];
+      if(!depth&&(c===","||c==="}")){
+        const key=scannable.slice(start,i).trim().match(/^([\w$]+)/)?.[1];
+        if(key)keys.push(key);
+        start=i+1;
+        if(c==="}"){if(!/^\s*(?::[^=;]+)?=\s*\$props\s*\(/.test(scannable.slice(i+1)))keys.length=0;break;}
+      }else if("([{".includes(c))depth++;
+      else if(")]}".includes(c))depth--;
+    }
+  }
   for (const [family, line] of firstLine) {
     if (family === "bindable" && !props) continue;
     add(component + "." + family, family === "props" || family === "bindable" ? "property" : "const", line, line, family === "props" || family === "bindable", []);
   }
-  if (props) for (const prop of props[1].split(",")) {
-    const entry = prop.trim();
-    // A rest element collects unknown props; it declares no named one.
-    if (entry.startsWith("...")) continue;
-    // `{ title: t }` declares the public prop `title`, not the local alias `t`.
-    const propName = entry.split("=")[0].split(":")[0].trim();
-    if (!propName || !/^[\w$]+$/.test(propName)) continue;
-    add(component + ".prop." + propName, "property", lineAt(scannable, props.index), lineAt(scannable, props.index), true, []);
-  }
+  if(props)for(const key of keys)add(component+".prop."+key,"property",lineFor(props.index),lineFor(props.index),true,[]);
   for (const match of scannable.matchAll(bindingDecl)) {
     const family = match[2];
     if (family === "bindable") continue;
-    const line = lineAt(scannable, match.index ?? 0);
+    const line = lineFor(match.index);
     add(component + "." + family + "." + match[1], "const", line, line, false, []);
   }
-  recordLegacyProps(add, component, scannable);
-  recordDispatchedEvents(add, component, scannable);
-}
-
-// Svelte 4 declares a prop as `export let`. It is the same public surface as a
-// `$props()` destructuring, so it gets the same symbol shape.
-function recordLegacyProps(add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown, component: string, scannable: string) {
-  for (const match of scannable.matchAll(legacyProp)) {
-    const line = lineAt(scannable, match.index ?? 0);
-    add(component + ".prop." + match[1], "property", line, line, true, []);
+  if(!isComponent)return;
+  for(const m of scannable.matchAll(/^\s*export\s+let\s+([\w$]+)/gm))
+    add(component+".prop."+m[1],"property",lineFor(m.index+m[0].indexOf("export")),lineFor(m.index+m[0].indexOf("export")),true,[]);
+  const factories=new Set<string>();
+  for(const m of original.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']svelte["']/g)){
+    if(scannable.slice(m.index,m.index+6)!=="import")continue;
+    for(const item of m[1].split(",")){const f=item.trim().match(/^createEventDispatcher(?:\s+as\s+(\w+))?$/);if(f)factories.add(f[1]??"createEventDispatcher");}
   }
-}
-
-// A dispatched event is how a Svelte 4 component talks to its parent, so the
-// event name is part of its contract. The name is the first argument of
-// `dispatch('name')`; anything else is not statically knowable.
-function recordDispatchedEvents(add: (name: string, kind: SymbolKind, line: number, end: number, exported: boolean, calls?: string[]) => unknown, component: string, scannable: string) {
-  for (const match of scannable.matchAll(dispatchCall)) {
-    const line = lineAt(scannable, match.index ?? 0);
-    add(component + ".event." + match[1], "event", line, line, true, []);
+  const dispatchers=new Set<string>();
+  for(const m of scannable.matchAll(/\b(?:const|let)\s+(\w+)\s*=\s*(\w+)(?:<[^>]+>)?\s*\(/g))if(factories.has(m[2]))dispatchers.add(m[1]);
+  for(const m of scannable.matchAll(/(?<![.\w])([\w$]+)\s*\(/g)){
+    if(!dispatchers.has(m[1]))continue;
+    const event=original.slice(m.index+m[0].length).match(/^\s*["']([\w$-]+)["']/);
+    if(event)add(component+".event."+event[1],"event",lineFor(m.index),lineFor(m.index),true,[]);
   }
-}
-
-// A component tag may pass props inline. Recording each one against the prop
-// symbol is what turns "this page uses Card" into "this page passes title".
-function recordPropUses(template: string, propsByComponent: Map<string, Set<string>>) {
-  for (const tag of markupTags(template)) {
-    const match = /^<([A-Z]\w*(?:\.\w+)*)\b([\s\S]*)>$/.exec(tag);
-    if (!match) continue;
-    const component = match[1];
-    const props = new Set<string>();
-    for (const attribute of match[2].matchAll(propAttribute))
-      if (!eventBinding.test(attribute[1])) props.add(attribute[1]);
-    // `{name}` passes the local binding as a prop of the same name.
-    for (const attribute of match[2].matchAll(shorthandProp)) props.add(attribute[1]);
-    // A bare attribute passes `true`.
-    for (const attribute of match[2].matchAll(booleanProp))
-      if (!directive.test(attribute[1]) && !eventBinding.test(attribute[1])) props.add(attribute[1]);
-    if (!props.size) continue;
-    // The same component rendered twice keeps both sets: merging, not replacing.
-    const known = propsByComponent.get(component);
-    if (known) for (const prop of props) known.add(prop);
-    else propsByComponent.set(component, props);
-  }
-  return propsByComponent;
 }
 
 // `import Local from "./Card.svelte"` binds `Local` to the component whose
@@ -350,24 +283,4 @@ function componentAliases(script: string, template: string): Map<string, string>
     if (declared && declared !== local) aliases.set(local, declared);
   }
   return aliases;
-}
-
-function inlineProps(template: string): Map<string, Set<string>> {
-  return recordPropUses(template, new Map());
-}
-
-// `on:name={handler}` on a component tag means this file consumes that event.
-function inlineEvents(template: string): Map<string, Set<string>> {
-  const found = new Map<string, Set<string>>();
-  for (const tag of markupTags(template)) {
-    const match = /^<([A-Z]\w*(?:\.\w+)*)\b([\s\S]*)>$/.exec(tag);
-    if (!match) continue;
-    const events = new Set<string>();
-    for (const attribute of match[2].matchAll(componentEventAttribute)) events.add(attribute[1]);
-    if (!events.size) continue;
-    const known = found.get(match[1]);
-    if (known) for (const event of events) known.add(event);
-    else found.set(match[1], events);
-  }
-  return found;
 }

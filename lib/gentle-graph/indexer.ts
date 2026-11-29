@@ -5,7 +5,7 @@ import {workerData} from "node:worker_threads";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { languageForExtension, isIndexableFile, parseSourceFile, resolveImport } from "./languages/registry.ts";
+import { languageForExtension, isTestFile, isIndexableFile, parseSourceFile, resolveImport } from "./languages/registry.ts";
 import { patchLookup, loadArchGuide, loadGraphIndex, updateArchGuide, saveGraphIndex } from "./store.ts";
 import type { ArchGuideStore, FileNode, GraphIndex, SyncStats } from "./types.ts";
 
@@ -137,7 +137,7 @@ export function listWorkspaceFiles(root: string, tracked = gitInventory(root)) {
       if (file.indexOf(".", slash + 1) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) continue;
       if (isCSharp && !isIndexableFile(file)) continue;
       files.push(file);
-      if (adapter.test?.test(file)) tests.push(file);
+      if (file.includes(".svelte") ? isTestFile(file) : adapter.test?.test(file)) tests.push(file);
       if (file.endsWith("build.gradle.kts") || file.endsWith("Package.swift")) manifests.push(file);
     } else if (isManifest(file)) manifests.push(file);
     if (contractFolder && isContract(file)) contracts.push(file);
@@ -190,10 +190,11 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
     const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > MAX_SOURCE_BYTES) return;
     const preview = options.preview && !options.fullParseFiles?.has(file);
-    const reusable = cached && (!cached.preview || preview);
+    const surfaceRevision = /\.svelte(?:\.[cm]?[jt]s)?$|(?:^|\/)\+(?:page|layout|error|server)(?:\.server)?\.[cm]?[jt]s$/.test(file) ? "svelte2:" : "";
+    const reusable = cached && cached.sha256.startsWith(surfaceRevision) && (!cached.preview || preview);
     if (reusable && cached.mtimeMs === stat.mtimeMs) return cached;
     const content = fs.readFileSync(abs, "utf8");
-    const hash = sha256(content);
+    const hash = surfaceRevision + sha256(content);
     if (reusable && cached.sha256 === hash) {
       cached.mtimeMs = stat.mtimeMs;
       return cached;

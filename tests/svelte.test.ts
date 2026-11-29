@@ -252,12 +252,12 @@ it("a file rendering one component twice keeps every prop it passes", t => {
 
 // --- Review findings from PR #23/#25: eight reproduced defects ---
 
-it("a handler attribute is not also a prop", () => {
+it("a component callback prop also records its handler", () => {
   // `onclick={doStuff}` is an event binding, not a prop named onclick.
   const parsed = parseSourceFile(".", "src/lib/A.svelte",
     '<script>\n  import C from "./C.svelte";\n</script>\n<C onclick={doStuff} />');
   const calls = parsed.symbols.find(s => s.name === "A")!.calls;
-  assert(!calls.includes("C.prop.onclick"), "onclick must not become a prop");
+  assert(calls.includes("C.prop.onclick"), "a component accepts onclick as a callback prop");
   assert(calls.includes("doStuff"), "the handler itself is still a call");
 });
 
@@ -312,4 +312,33 @@ it("a runes module under tests/ is a test file", () => {
   assert(isTestFile("src/lib/tests/fixture.svelte.ts"), "tests/ directory marks a runes module");
   assert(isTestFile("src/lib/__tests__/fixture.svelte.ts"), "__tests__ too");
   assert(!isTestFile("src/lib/fixture.svelte.ts"), "a sibling is production");
+});
+
+it("keeps executable contracts separate from literal and template text", () => {
+  const source = `<script>
+    const url = 'text//not-comment'; let a=$state(0), b=$state(1);
+    const example = '$effect(() => {})';
+    let { settings: { inner }, tags = [1,2] } = $props();
+    function dispatch(name) {} dispatch("fake");
+  </script>
+  {#snippet unused()}<p>example</p>{/snippet}
+  <Card title="a > b fake={value}" bind:this={child} onclick={(event) => send(event.detail)} />
+  <video ontimeupdate={update} />`;
+  const parsed=parseSourceFile(".", "Widget.svelte",source);
+  const names=new Set(parsed.symbols.map(s=>s.name));
+  const calls=parsed.symbols.find(s=>s.name==="Widget")!.calls;
+  for(const name of ["Widget.state.b","Widget.prop.settings","Widget.prop.tags"])assert(names.has(name),name);
+  for(const name of ["Widget.effect","Widget.prop.inner","Widget.event.fake"])assert(!names.has(name),name);
+  for(const call of ["Card.prop.title","Card.prop.onclick","send","update"])assert(calls.includes(call),call);
+  for(const call of ["Card.prop.fake","Card.prop.this","unused","detail","event"])assert(!calls.includes(call),call);
+  const preview=parseSourceFile(".","src/routes/[id]/+page.server.ts","export function load() {}",true);
+  assert(preview.symbols.some(s=>s.name==="routes/:id"&&!s.exported));
+  assert(!preview.exports.includes("routes/:id"));
+});
+
+it("records the canonical component name on the actual consumer edge",()=>{
+  const page=parseSourceFile(".", "Page.svelte",'<script>import Tarjeta from "./Card.svelte";</script><Tarjeta title="ok"/>');
+  const calls=page.symbols.find(s=>s.name==="Page")!.calls;
+  assert(calls.includes("Card.prop.title"));
+  assert(!calls.includes("Tarjeta.prop.title"));
 });

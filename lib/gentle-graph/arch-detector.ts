@@ -26,7 +26,7 @@ function readSmall(root: string, file: string) {
 export interface ArchitectureCache {fingerprint?:string; profile?:ArchitectureProfile}
 export function detectArchitecture(root: string, knownFiles: string[], manifests: string[], signals: string[] = [], session?:ArchitectureCache): ArchitectureProfile {
   const inventory = knownFiles.join("\n");
-  const hash = createHash("sha256").update("gentle-profile-v2\0").update(inventory).update("\0" + signals.join("|"));
+  const hash = createHash("sha256").update("gentle-profile-v3\0").update(inventory).update("\0" + signals.join("|"));
   const contents = manifests.map(file => {
     const text = readSmall(root, file);
     hash.update("\0" + file + "\0" + text);

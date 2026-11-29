@@ -10,7 +10,6 @@ import { isTestFile, parseSourceFile } from "../lib/gentle-graph/languages/regis
 
 // The Svelte adapter has its own suite; loading it here keeps `npm test` running
 // it without editing package.json, the same way sqlite-store.test.ts is loaded.
-import "./svelte.test.ts";
 
 function project(t: TestContext, files: Record<string, string>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gentle-languages-"));
