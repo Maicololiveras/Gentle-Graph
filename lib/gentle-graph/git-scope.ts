@@ -376,15 +376,10 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
         return snapshotFromChanges(root,layout,tracked,untracked,staged,changed);
       };
       if(!inspectTerm && !impact){
-        // One Git process owns status semantics (including attributes, staged
-        // changes and ignored files). Avoid competing with it for NTFS reads.
-        const rows=await requireGitPaths(root,["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."]);
-        if(rows){
-          const untracked:string[]=[], modified:string[]=[];
-          for(const row of rows)(row.startsWith("?? ")?untracked:modified).push(row.slice(3));
-          const prepared=await snapshotFromChanges(root,layout,tracked,untracked,[],modified);
-          if(prepared)return prepared;
-        }
+        // On NTFS status can serialize a full content refresh for a new
+        // checkout. The index, worktree and untracked deltas are independent.
+        const snapshot=await inventorySnapshot();
+        if(snapshot)return snapshot;
       }
       // A single unqualified lowercase-initial name is the first literal of
       // inspect. Overlap its read-only search with status on large worktrees.
