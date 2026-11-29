@@ -46,7 +46,7 @@ Ordinary guide output is capped at 1,199 characters. Set `includeSnippets: true`
 
 The architecture guide combines directories, manifests and indexed symbols. In .NET solutions it also reads project and package references from `.csproj` files. Project contracts and registered patterns take precedence over inferred boundaries. In SvelteKit, a `@sveltejs/kit` or `svelte` dependency and the `+page`, `+layout`, `+server` or `+error` route conventions both supply evidence, and the guide records the `src/routes` / `src/lib` boundary instead of the generic component label. In WPF, follow the binding through its DataContext and command registration. A test that calls a calculation helper gives evidence about that helper. Verify the command's own execution, enablement and binding separately.
 
-SvelteKit limitations: virtual modules (`$app/*`, `$env/*`, `$service-worker`) resolve to nothing because they do not exist in the checkout, and a custom alias declared in `svelte.config.js` stays unresolved because the import hook receives no project root. Components used only through `<svelte:component>` or a dynamic `this` expression cannot be inferred statically.
+SvelteKit limitations: virtual modules (`$app/*`, `$env/*`, `$service-worker`) resolve to nothing because they do not exist in the checkout, and computed aliases in Svelte configuration cannot be resolved statically. Components used only through `<svelte:component>` or a dynamic `this` expression cannot be inferred statically.
 
 ## Indexing and storage
 
@@ -73,3 +73,14 @@ node scripts/bench-telemetry.mjs
 ```
 
 The audit emits JSON to stdout and writes `audit.json` and `audit.md` with `--out`. It joins Pi session IDs and tool call IDs across transcripts, result details and active/rotated logs. Use repeatable `--telemetry <file>` for archived worktrees. Copy logs before deleting a disposable worktree. Child roles are joined from Gentle Shell's sibling `tasks/*.json` by session path. A launcher that knows a child's role can also set `GENTLE_GRAPH_ACTOR_ROLE`. Missing roles or parent-call evidence remain unknown. Registered tools alone do not imply use. A warm worker can miss the query cache. Root comparisons require a session cwd and may differ for explicit projectRoot overrides. Scope stays null until scoped queries are implemented.
+
+### Monorepo queries
+
+Pass a project-relative `scope` (for example `packages/billing`) to
+`graph_guide` or `graph_impact` to include that subtree and its direct
+imports. Use an unscoped impact query for workspace-wide consumers.
+
+The resolver reads literal TypeScript and JavaScript path mappings, SvelteKit
+aliases, Go module names and Cargo workspace members. Config files are read
+as text. Their timestamps and sizes are checked between queries, so a running
+worker can pick up remapped imports. SvelteKit virtual modules remain unresolved.

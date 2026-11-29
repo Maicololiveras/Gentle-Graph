@@ -47,7 +47,19 @@ export class GitScopeError extends Error {
   }
 }
 
-const layouts = new Map<string,GitLayout>();
+class SessionCache<K,V> extends Map<K,V>{
+  override get(key:K){
+    const value=super.get(key);
+    if(value!==undefined){super.delete(key);super.set(key,value);}
+    return value;
+  }
+  override set(key:K,value:V){
+    super.delete(key);
+    if(this.size>=64)this.delete(this.keys().next().value);
+    return super.set(key,value);
+  }
+}
+const layouts = new SessionCache<string,GitLayout>();
 function gitFailure(root:string, args:string[], failure:GitFailure):null|string {
   if(args[0]==="grep" && (failure.status===1 || failure.code===1))return "";
   if(failure.code==="ENOENT"){
@@ -128,6 +140,31 @@ export function gitInventory(root:string):Inventory|null {
 
 export function gitWorkspaceInventory(root: string): Inventory | null {
   const layout = rootLayout(root);
+  // Collect inventory and unstaged changes in one native index walk. Git
+  // reports modified/deleted paths in addition to their cached entry.
+  if (process.platform === "linux" && layout && (fs.statSync(path.join(layout.dir,"index"),{throwIfNoEntry:false})?.size ?? 0) > 1_000_000) {
+    const rows = gitTextSync(root,["ls-files","-t","--cached","--modified","--others","--exclude-standard","-z","--","."]);
+    if (rows !== null) {
+      const files:string[] = [], untracked:string[] = [], dirty = new Set<string>();
+      let ordinary = true;
+      for (let start=0,end=rows.indexOf("\0"); end>=0; start=end+1,end=rows.indexOf("\0",start)) {
+        const file=rows.slice(start+2,end);
+        switch (rows[start]) {
+          case "H": files.push(file); break;
+          case "?": files.push(file); untracked.push(file); dirty.add(file); break;
+          case "C": case "R": dirty.add(file); break;
+          default: ordinary=false;
+        }
+      }
+      if (ordinary) {
+        const staged=gitPathsSync(root,["diff","--cached","--name-only","--no-renames","-z","--","."]);
+        if (staged) {
+          for (const file of staged) dirty.add(file);
+          return {files,untracked,dirty:[...dirty].filter(isIndexableFile)};
+        }
+      }
+    }
+  }
   const before = layout && process.platform === "linux" ? fs.statSync(path.join(layout.dir,"index"),{bigint:true,throwIfNoEntry:false}) : undefined;
   const indexSecond=before ? Number(before.mtimeNs/1000000000n) : Infinity;
   let timestampTies=0;
@@ -152,6 +189,9 @@ export function gitWorkspaceInventory(root: string): Inventory | null {
       return {files: untracked.length ? tracked.concat(untracked) : tracked, untracked, dirty: [...new Set([...staged,...remaining,...untracked])].filter(isIndexableFile)};
     }
   }
+  return inventoryFromStatus(root,tracked);
+}
+function inventoryFromStatus(root:string,tracked:string[]):Inventory|null{
   // In large clean checkouts Git can collapse untracked directories. Only
   // enumerate their contents when status actually reports such a directory.
   let rows = gitPathsSync(root, ["status","--porcelain=v1","-z","--no-renames","--untracked-files=normal","--","."]);
@@ -243,8 +283,9 @@ export interface GitSnapshot {
   markers:string[];
   stamp:string;
 }
-const snapshots=new Map<string,GitSnapshot>();
+const snapshots=new SessionCache<string,GitSnapshot>();
 export function adoptGitSnapshot(state:GitSnapshot){snapshots.set(state.root,state);}
+export function forgetGitRoot(root:string){snapshots.delete(root);layouts.delete(root);}
 export function clearGitSession(){snapshots.clear();layouts.clear();}
 
 function controlFiles(root:string,layout:GitLayout):string[]{
@@ -288,7 +329,7 @@ async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],u
     const stamp=await metadata(markers);
     const key=createHash("sha256").update(oid).update(JSON.stringify(changed)).update(stamp).digest("hex");
     const inventory={files:[...files,...untracked],untracked};
-    const state:GitSnapshot={root,key,dirty:changed.filter(isIndexableFile),inventory,greps:new Map(),results:new Map(),checkedAt:Date.now(),markers,stamp};
+    const state:GitSnapshot={root,key,dirty:changed.filter(isIndexableFile),inventory,greps:new SessionCache(),results:new SessionCache(),checkedAt:Date.now(),markers,stamp};
     layouts.set(root,layout);
     return [state,inventory];
   }
@@ -354,9 +395,11 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
         return snapshotFromChanges(root,layout,tracked,untracked,staged,changed);
       };
       if(!inspectTerm && !impact){
-        if(tracked.length<=5000 && await onlyTrackedEntries(root,tracked)){
+        if(tracked.length<=5000){
+          // Staged changes compare the index with HEAD. They need no directory
+          // listing, so start that Git process while checking untracked names.
           const [worktree,staged]=await Promise.all([
-            trackedGuideChanges(root,layout,isIndexableFile),
+            onlyTrackedEntries(root,tracked).then(clean=>clean?trackedGuideChanges(root,layout,isIndexableFile):undefined),
             requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."])
           ]);
           if(worktree && staged){
@@ -451,7 +494,7 @@ export async function gitSnapshot(projectRoot:string,query?:string):Promise<GitS
     old.checkedAt=Date.now();
     return old;
   }
-  const snapshot:GitSnapshot={root,key,dirty,untracked,markers,stamp,checkedAt:Date.now(),greps:new Map(),results:new Map()};
+  const snapshot:GitSnapshot={root,key,dirty,untracked,markers,stamp,checkedAt:Date.now(),greps:new SessionCache(),results:new SessionCache()};
   snapshots.set(root,snapshot);
   return snapshot;
 }
@@ -482,7 +525,7 @@ export async function gitGrepFiles(root:string,literal:string|string[],maxFiles=
     if(rows===null)return null;
     files=rows.filter(isIndexableFile);
     if(snapshot){
-      if(snapshot.greps.size>=96)snapshot.greps.delete(snapshot.greps.keys().next().value);
+      if(snapshot.greps.size>=64)snapshot.greps.delete(snapshot.greps.keys().next().value);
       snapshot.greps.set(key,files);
     }
   }

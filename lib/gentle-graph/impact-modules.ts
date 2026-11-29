@@ -1,3 +1,4 @@
+import {existingBackend} from "./sqlite-backend.ts";
 // Git projects candidate paths in one pass. Only actual import declarations in reachable
 // modules become file edges, and only bound operations require a full symbol parse.
 import fs from "node:fs";
@@ -25,7 +26,7 @@ interface Edge {
 // The clause may span lines. Side-effect imports contribute a file edge without a symbol.
 const declarations = /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\b(import|export)\s*(?:type\s+)?((?:(?:[$\w]+\s*,?\s*)?(?:\{[^}]*\}|\*\s*(?:as\s+[$\w]+)?)?)\s*from\s*)?["']([^"'\r\n]+)["']/g;
 
-function edgesOf(file:string,text:string,paths:Set<string>,projected?:Map<string,string>) {
+function edgesOf(root:string,file:string,text:string,paths:Set<string>,projected?:Map<string,string>) {
   const edges:Edge[]=[];
   // Test modules often have a short import header and long assertion bodies.
   // No declaration can begin past the final literal keyword in the source.
@@ -34,7 +35,7 @@ function edgesOf(file:string,text:string,paths:Set<string>,projected?:Map<string
   for(const match of text.matchAll(declarations)){
     if(match.index>lastKeyword)break;
     if(!match[1])continue;
-    const dependency=projected?.get(match[3]) ?? resolveImport(file,match[3],paths);
+    const dependency=projected?.get(match[3]) ?? resolveImport(file,match[3],paths,root);
     if(!dependency)continue;
     const clause=(match[2]??"").replace(/\s*from\s*$/,"").replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,"").trim();
     const names=new Map<string,string>();
@@ -95,7 +96,7 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
     const end=rows[i][sep-1]==="\r"?sep-1:sep;
     const spec=rows[i].slice(1,end-1);
     if(scope.paths.has(file)){
-      const dependency=resolveImport(file,spec,scope.paths);
+      const dependency=resolveImport(file,spec,scope.paths,root);
       if(dependency){
         let specs=resolvedSpecs.get(file);
         if(!specs)resolvedSpecs.set(file,specs=new Map());
@@ -108,14 +109,18 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
     file=rows[i].slice(sep+1);
   }
   if(rows===null){
-    for(const node of Object.values(scope.index.files)){
-      for(const spec of node.imports){
-        const dependency=resolveImport(node.path,spec,scope.paths);
-        if(!dependency)continue;
-        let files=candidates.get(dependency);
-        if(!files)candidates.set(dependency,files=new Set());
-        files.add(node.path);
-      }
+    const db=existingBackend();
+    function* imports():Generator<[string,string]>{
+      if(db?.isSqlIndex(scope.index)){yield* db.sqlImportEntries(scope.index);return;}
+      for(const node of Object.values(scope.index.files))
+        for(const spec of node.imports)yield [node.path,spec];
+    }
+    for(const [file,spec] of imports()){
+      const dependency=resolveImport(file,spec,scope.paths,root);
+      if(!dependency)continue;
+      let files=candidates.get(dependency);
+      if(!files)candidates.set(dependency,files=new Set());
+      files.add(file);
     }
   }
   const origins=new Set(roots.map(s=>s.file));
@@ -139,7 +144,7 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
       const text=texts[i];
       if(!text)continue;
       textByFile.set(file,text);
-      for(const edge of edgesOf(file,text,scope.paths,resolvedSpecs.get(file))){
+      for(const edge of edgesOf(root,file,text,scope.paths,resolvedSpecs.get(file))){
         let edges=inbound.get(edge.dependency);
         if(!edges)inbound.set(edge.dependency,edges=[]);
         edges.push(edge);

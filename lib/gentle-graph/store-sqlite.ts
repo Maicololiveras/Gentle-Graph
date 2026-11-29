@@ -21,6 +21,7 @@ function retry<T>(work:()=>T):T {
   }
 }
 class Store {
+  idle?:NodeJS.Timeout;
   statements=new Map<string,StatementSync>();
   readonly db:DatabaseSync;
   constructor(db:DatabaseSync){this.db=db;}
@@ -88,7 +89,7 @@ function version(s:Store){return Number(s.sql("PRAGMA user_version").get().user_
 function supported(n:number){if(n>SCHEMA_VERSION)throw new Error("Unsupported future Gentle Graph SQLite schema "+n);}
 function open(root:string,canCreate=false){
   const cached=sessions.get(root);
-  if(cached)return cached;
+  if(cached){cached.idle?.refresh();sessions.delete(root);sessions.set(root,cached);return cached;}
   if(!canCreate && !fs.existsSync(path.join(root,".gentle-graph","index.sqlite")))throw new Error("SQLite index does not exist");
   const {DatabaseSync}=require("node:sqlite") as typeof import("node:sqlite");
   const s=new Store(new DatabaseSync(path.join(root,".gentle-graph","index.sqlite")));
@@ -115,11 +116,14 @@ function open(root:string,canCreate=false){
       }
       s.db.exec("PRAGMA user_version=2");
     });
-    sessions.set(root,s);return s;
+    if(sessions.size>=3)closeSql(sessions.keys().next().value);
+    sessions.set(root,s);
+    s.idle=setTimeout(()=>{if(sessions.get(root)===s)closeSql(root);},60000).unref();
+    return s;
   }catch(error){s.db.close();throw error;}
 }
 export function closeSql(root?:string){
-  for(const [key,s] of sessions)if(!root||root===key){s.db.close();sessions.delete(key);}
+  for(const [key,s] of sessions)if(!root||root===key){clearTimeout(s.idle);s.db.close();sessions.delete(key);}
 }
 export function sqlVersion(root:string){return Number(open(root).sql("PRAGMA data_version").get().data_version);}
 function readFile(s:Store,file:string):FileNode|undefined{
@@ -164,6 +168,7 @@ function lazyFile(s:Store,index:GraphIndex,file:string,mtime:number){
   timestamps.get(index).set(file,mtime);
   const assign=(value:FileNode)=>Object.defineProperty(files,file,{value,enumerable:true,configurable:true,writable:true});
   Object.defineProperty(files,file,{enumerable:true,configurable:true,set:assign,get(){
+    const s=open(index.projectRoot);
     const nested=s.db.isTransaction;
     if(!nested)s.db.exec("BEGIN");
     try{const value=readFile(s,file);if(!nested)s.db.exec("COMMIT");if(value)assign(value);else delete files[file];return value;}
@@ -221,6 +226,11 @@ export function writeSqlIndex(root:string,index:GraphIndex,changed:Set<string>,p
     s.db.exec("DELETE FROM metadata");
     s.sql("INSERT INTO metadata VALUES(8,?)").run(index.updatedAt);
   });
+  if(timestamps.has(index))for(const file of changed){
+    const mtime=timestamps.get(index).get(file);
+    if(mtime!==undefined)lazyFile(s,index,file,mtime);
+    overlays.get(index)?.delete(file);
+  }
 }
 export function searchSqlFiles(root:string,intent:string,limit=15):string[]{
   const words=intent.match(/[\p{L}\p{N}_]+/gu);
@@ -246,3 +256,61 @@ export function sqlArchitectureSignals(root:string):string[]{
 export function uniqueSqlSymbol(root:string,name:string){
   return open(root).sql("SELECT 1 FROM symbols WHERE name=? LIMIT 2").all(name).length===1;
 }
+
+// Queries read candidate rows from the database, then reconcile unpublished
+// file deltas. A changed file can introduce a key absent from the SQL index.
+const overlays=new WeakMap<GraphIndex,Set<string>>();
+export function markSqlChanges(index:GraphIndex,files:Iterable<string>){
+  if(!timestamps.has(index))return;
+  let overlay=overlays.get(index);
+  if(!overlay)overlays.set(index,overlay=new Set());
+  for(const f of files)overlay.add(f);
+}
+export function sqlQueryLookup(index:GraphIndex, resolve:(from:string,spec:string)=>string|null){
+  if(!timestamps.has(index))return;
+  const s=open(index.projectRoot);
+  const changed=overlays.get(index)??new Set<string>();
+  const node=(file:string)=>changed.has(file)?index.files[file]:readFile(s,file);
+  function selected(rows:Iterable<Record<string,unknown>>,predicate:(sym:CodeSymbol)=>boolean){
+    const files=new Set<string>();
+    for(const row of rows)files.add(String(row.file_path));
+    for(const file of changed)files.add(file);
+    return [...files].flatMap(file=>node(file)?.symbols.filter(predicate)??[]);
+  }
+  const short=(name:string)=>name.split(/::|\./).at(-1);
+  function byName(name:string){
+    const rows=s.sql("SELECT DISTINCT file_path FROM symbols WHERE name=? OR substr(name,-length(?)-1)='.'||? OR substr(name,-length(?)-2)='::'||?").iterate(name,name,name,name,name);
+    return selected(rows,sym=>sym.name===name||short(sym.name)===name);
+  }
+  function edge(kind:string,name:string){
+    return selected(s.sql("SELECT DISTINCT from_file AS file_path FROM edges WHERE to_name=? AND kind=?").iterate(name,kind),
+      sym=>(kind==="call"?sym.calls:sym.contracts)?.includes(name));
+  }
+  return {
+    symbolByName:{get:byName,has:(name:string)=>byName(name).length>0},
+    symbolById:{get:(id:string)=>id.includes("#")?node(id.split("#")[0])?.symbols.findLast(sym=>sym.id===id):undefined},
+    callersByName:{get:(term:string)=>edge("call",term)},
+    implementationsByContract:{get:(term:string)=>edge("implements",term)},
+    importers:{get:(target:string)=>{
+      const paths=new Set<string>();
+      for(const row of s.sql("SELECT from_file,to_name FROM edges WHERE kind='import'").iterate()){
+        const file=String(row.from_file);
+        if(!changed.has(file)&&resolve(file,String(row.to_name))===target)paths.add(file);
+      }
+      for(const file of changed)if(index.files[file]?.imports.some(spec=>resolve(file,spec)===target))paths.add(file);
+      return paths;
+    }},
+    partial:(term:string,limit:number)=>selected(s.sql("SELECT DISTINCT file_path FROM symbols WHERE instr(lower(public_id),?)>0").iterate(term),
+      sym=>sym.id.toLowerCase().includes(term)).slice(0,limit)
+  };
+}
+
+export function* sqlImportEntries(index:GraphIndex):Generator<[string,string]>{
+  const changed=overlays.get(index)??new Set<string>();
+  for(const row of open(index.projectRoot).sql("SELECT from_file,to_name FROM edges WHERE kind='import'").iterate()){
+    const file=String(row.from_file);
+    if(!changed.has(file))yield [file,String(row.to_name)];
+  }
+  for(const file of changed)for(const spec of index.files[file]?.imports??[])yield [file,spec];
+}
+export function isSqlIndex(index:GraphIndex){return timestamps.has(index);}

@@ -1,3 +1,5 @@
+import {refreshAliases,isAliasConfig} from "./path-aliases.ts";
+import {invalidateLookup} from "./store.ts";
 import {existingBackend} from "./sqlite-backend.ts";
 import { isManifest } from "./arch-detector.ts";
 import { coldTrackedPaths,gitPathsSync,GitScopeError,gitDirtyFilesSync, gitInventory, gitWorkspaceInventory } from "./git-scope.ts";
@@ -107,10 +109,20 @@ function eligible(file: string): boolean {
 
 const isContract = (file: string) => /(?:^|\/)contracts\/.*\.(?:md|txt|ya?ml|json)$/i.test(file);
 
-export function listWorkspaceFiles(root: string, tracked = gitInventory(root)) {
+type Inventory=NonNullable<ReturnType<typeof gitInventory>>;
+const inventories=new WeakMap<Inventory,ReturnType<typeof classifyFiles>>();
+export function listWorkspaceFiles(root:string,tracked=gitInventory(root)){
+  const cached=tracked && inventories.get(tracked);
+  if(cached)return cached;
+  const result=classifyFiles(root,tracked);
+  if(tracked)inventories.set(tracked,result);
+  return result;
+}
+function classifyFiles(root:string,tracked:Inventory|null){
   const knownFiles = tracked?.files ?? [];
   if (!tracked) walkSourceFiles(root, root, knownFiles);
   const files: string[] = [], manifests: string[] = [], contracts: string[] = [], tests: string[] = [];
+  const aliasConfigs:string[]=[];
   const folders = new Set<string>([""]);
   // Git emits adjacent files from the same directory. Reuse its exclusion decision.
   let folder = "", skipFolder = false, contractFolder = false;
@@ -133,6 +145,7 @@ export function listWorkspaceFiles(root: string, tracked = gitInventory(root)) {
       adapter = extension ? languageForExtension(extension) : undefined;
       isCSharp = extension.toLowerCase() === ".cs";
     }
+    if ((!adapter || file.includes("svelte.config.")) && isAliasConfig(file))aliasConfigs.push(file);
     if (adapter) {
       if (file.indexOf(".", slash + 1) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) continue;
       if (isCSharp && !isIndexableFile(file)) continue;
@@ -142,7 +155,7 @@ export function listWorkspaceFiles(root: string, tracked = gitInventory(root)) {
     } else if (isManifest(file)) manifests.push(file);
     if (contractFolder && isContract(file)) contracts.push(file);
   }
-  return { knownFiles: files, tests, manifests, contracts, folders, git: tracked !== null, untracked: tracked?.untracked };
+  return { aliasConfigs, knownFiles: files, tests, manifests, contracts, folders, git: tracked !== null, untracked: tracked?.untracked };
 }
 
 type Scope = { tests: string[]; manifests: string[]; contracts: string[]; knownFiles: string[]; paths: Set<string>; mode: "full" | "jit"; dirty: string[] };
@@ -226,7 +239,7 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
       }
       if (node && depth < (options.followImports ?? 0)) {
         for (const source of node.imports) {
-          const target = resolveImport(file, source, paths);
+          const target = resolveImport(file, source, paths,root);
           if (target) next.add(target);
         }
       }
@@ -245,20 +258,34 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
   return { index, stats };
 }
 
-function discoverScope(projectRoot: string, options: boolean | { fullSync?: boolean; inventory?: ReturnType<typeof gitInventory>; dirty?: string[]; refresh?: boolean } = {}) {
+const aliasRevisions=new WeakMap<GraphIndex,string>();
+function discoverScope(projectRoot: string, options: boolean | { scope?:string; guidePreview?:boolean; fullSync?: boolean; inventory?: ReturnType<typeof gitInventory>; dirty?: string[]; refresh?: boolean } = {}) {
   const root = path.resolve(projectRoot);
   const index = loadGraphIndex(root);
+  const requested=typeof options==="object"?options.scope:undefined;
   const previous = scopes.get(index);
   const force = options === true || (typeof options === "object" && options.fullSync);
   const refresh = typeof options === "object" && (options.refresh || options.inventory !== undefined || options.dirty !== undefined);
-  if (!refresh && !force && previous && performance.now() - previous.time < SYNC_TTL_MS &&
+  if (!requested && !refresh && !force && previous && aliasRevisions.get(index)===refreshAliases(root) && performance.now() - previous.time < SYNC_TTL_MS &&
       (previous.scope.mode === "jit" ? currentJitScope(root, index, previous) : previous.scope.knownFiles.length <= 500)) {
     return { index, ...previous.scope, stats: { scanned: 0, updated: 0, removed: 0, durationMs: 0, stalePatterns: previous.stalePatterns } };
   }
   const discoveredAt = Date.now();
   const provided = typeof options === "object" ? options.inventory : undefined;
   const inventory = provided === undefined ? (force ? gitInventory(root) : gitWorkspaceInventory(root)) : provided;
-  const { knownFiles, tests, git, contracts, manifests, folders, untracked } = listWorkspaceFiles(root, inventory);
+  const { aliasConfigs, knownFiles, tests, git, contracts, manifests, folders, untracked } = listWorkspaceFiles(root, inventory);
+  const revision=refreshAliases(root,aliasConfigs);
+  if(aliasRevisions.get(index)!==revision){invalidateLookup(index);aliasRevisions.set(index,revision);}
+  if(requested){
+    const prefix=path.posix.normalize(requested.replaceAll("\\","/")).replace(/\/$/,"");
+    if(prefix===".." || prefix.startsWith("../") || path.win32.isAbsolute(prefix))throw new Error("Scope must be inside the project");
+    const inside=(file:string)=>prefix==="." || file===prefix || file.startsWith(prefix+"/");
+    const local:GraphIndex={version:index.version,projectRoot:root,updatedAt:"",files:Object.create(null)};
+    const {stats}=indexSpecificFiles(root,knownFiles.filter(inside),{index:local,paths:new Set(knownFiles),preview:typeof options==="object"&&options.guidePreview,followImports:1,deferSave:new Set()});
+    const paths=new Set(Object.keys(local.files));
+    return {index:local,paths,knownFiles:[...paths],tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
+      manifests:manifests.filter(inside),dirty:[],mode:"full" as const,stats};
+  }
   const dirty = git && !force && knownFiles.length > 500 ? ((typeof options==="object" ? options.dirty : undefined) ?? inventory?.dirty ?? gitDirtyFilesSync(root, untracked)) : null;
   const scope: Scope = { knownFiles, tests, manifests, contracts, paths: new Set(knownFiles), mode: dirty === null ? "full" : "jit", dirty: dirty ?? [] };
   const guide = loadArchGuide(root);
@@ -267,7 +294,12 @@ function discoverScope(projectRoot: string, options: boolean | { fullSync?: bool
     const time=existingBackend()?.storedMtime(index,file);
     return time===undefined || !scope.paths.has(file) || fs.statSync(path.join(root,file),{throwIfNoEntry:false})?.mtimeMs!==time;
   });
-  const files = [...indexed, ...(scope.mode === "jit" ? [...scope.dirty, ...patterns] : knownFiles)];
+  const db=existingBackend();
+  const sources=scope.mode==="jit"?[...scope.dirty,...patterns]:db?.isSqlIndex(index)?knownFiles.filter(file=>{
+    const mtime=db.storedMtime(index,file);
+    return mtime===undefined || mtime!==fs.lstatSync(path.join(root,file),{throwIfNoEntry:false})?.mtimeMs;
+  }):knownFiles;
+  const files = [...indexed,...sources];
   const { stats } = indexSpecificFiles(root, files, { paths: scope.paths, preview: scope.mode === "jit", fullParseFiles: patterns });
   stats.stalePatterns = reconcilePatternsWithIndex(root, index, guide);
   scopes.set(index, { scope, discoveredAt, folders, time: performance.now(), stalePatterns: stats.stalePatterns });
@@ -286,7 +318,13 @@ export function cachedScope(root:string){
 }
 export function syncGraphIndex(root:string,options?:Parameters<typeof discoverScope>[1]){
   try{return {...discoverScope(root,options),degraded:false};}
-  catch(error){if(error instanceof GitScopeError)return cachedScope(root);throw error;}
+  catch(error){
+    if(!(error instanceof GitScopeError))throw error;
+    const cached=cachedScope(root);
+    if(typeof options==="object" && options.scope)
+      return {...discoverScope(root,{scope:options.scope,inventory:{files:cached.knownFiles,untracked:[]},dirty:[]}),degraded:true};
+    return cached;
+  }
 }
 
 // Standalone synchronous symbol queries use the same path-only scope as the

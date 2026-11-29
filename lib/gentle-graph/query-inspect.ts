@@ -1,14 +1,15 @@
 import {GitScopeError} from "./git-scope.ts";
 import path from "node:path";
-import { getLookup,loadArchGuide,symbolNames } from "./store.ts";
+import { queryLookup,loadArchGuide,symbolNames } from "./store.ts";
 import { isTestFile,resolveImport } from "./languages/registry.ts";
 import { indexSpecificFiles,syncGraphIndex,syncSymbolIndex,cachedScope } from "./indexer.ts";
-import {bindingMatches,readBoundedSnippet,searchFrontier,runSync,type QuerySteps} from "./query-shared.ts";
+import {componentMatches,bindingMatches,readBoundedSnippet,searchFrontier,runSync,type QuerySteps} from "./query-shared.ts";
 import type {CodeSymbol,InspectResult,SymbolRef} from "./types.ts";
 /**
  * @gentle-domain graph
  * @gentle-reuse Inspecciona firma, código acotado, callees y callers de un símbolo hasta depth saltos.
  */
+function contractKeys(s:CodeSymbol){return s.file.endsWith(".svelte") && /\.(prop|event)\./.test(s.name)?[s.name]:symbolNames(s.name);}
 export function graphInspect(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number}={}):InspectResult[] {
   const root=path.resolve(options.projectRoot??process.cwd());
   try{return runSync(root,inspectSteps(symbolQuery,options,root,syncSymbolIndex(root)));}
@@ -21,20 +22,20 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
   const search = searchFrontier(resolved, scope);
   const name = symbolQuery.split("#").at(-1) ?? symbolQuery;
   yield* search([name]);
-  if (scope.mode === "jit" && !getLookup(index).symbolByName.has(name)) {
+  if (scope.mode === "jit" && !queryLookup(index).symbolByName.has(name)) {
     // Partial and case-insensitive matches may occur in the path alone.
     indexSpecificFiles(resolved, scope.knownFiles, { index:scope.index, paths: scope.paths });
   }
   // A receiver may be a local instance of a directly imported class.
   if(scope.mode==="jit"){
-    const roots=getLookup(index).symbolByName.get(name)??[];
+    const roots=queryLookup(index).symbolByName.get(name)??[];
     for(const file of new Set(roots.map(s=>s.file))){
       if(/\.[cm]?[jt]sx?$/.test(file))indexSpecificFiles(resolved,[file],{index:scope.index,paths:scope.paths,followImports:1});
     }
   }
   let frontierNames = new Set([name]);
   for (let hop = 0; scope.mode === "jit" && hop < maxDepth; hop++) {
-    const lookup = getLookup(index);
+    const lookup = queryLookup(index);
     const next = new Set<string>();
     for (const key of frontierNames) {
       for (const sym of lookup.symbolByName.get(key) ?? []) for (const call of sym.importCallees??sym.calls) next.add(call);
@@ -43,14 +44,14 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
     if (!(yield* search(next))) break;
     frontierNames = next;
   }
-  const { symbols, symbolByName: byName, symbolById, callersByName } = getLookup(index);
+  const { symbolByName: byName, symbolById, callersByName } = queryLookup(index);
   const qLower = symbolQuery.toLowerCase();
   const byId = symbolById.get(symbolQuery);
   const exact = byId ? [byId] : byName.get(symbolQuery) ?? [];
   const partial =
     exact.length > 0
       ? exact
-      : symbols.filter((s) => s.name.toLowerCase().includes(qLower) || s.id.toLowerCase().includes(qLower));
+      : queryLookup(index).partial(qLower,maxMatches);
 
   return partial.slice(0, maxMatches).map((rootSym) => {
     const evidence: NonNullable<InspectResult["evidence"]> = (rootSym.sites ?? [])
@@ -84,8 +85,8 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
           const key = qualified === undefined ? callName : qualified.length === 1 ? qualified[0] : undefined;
           const candidates = key ? byName.get(key) : undefined;
           const nearby = () => {
-            const imports=new Set(index.files[node.file].imports.map(spec=>resolveImport(node.file,spec,scope.paths)));
-            return candidates?.filter(c=>c.kind==="method" && (c.file===node.file || imports.has(c.file)));
+            const imports=new Set(index.files[node.file].imports.map(spec=>resolveImport(node.file,spec,scope.paths,resolved)));
+            return candidates?.filter(c=>imports.has(c.file) || c.kind==="method" && c.file===node.file);
           };
           const possible = node.localCallees?.includes(callName) ? candidates?.filter(c=>c.file===node.file)
             : node.importCallees && !node.importCallees.includes(callName) ? nearby() : candidates;
@@ -111,13 +112,13 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
     const callers: SymbolRef[] = [];
     const seenCallers = new Set<string>([rootSym.id]);
     let previous = [rootSym];
-    let callerTargets = new Set<string>(symbolNames(rootSym.name));
+    let callerTargets = new Set<string>(contractKeys(rootSym));
 
     for (let hop = 1; hop <= maxDepth; hop++) {
       const nextTargets = new Set<string>();
       const found: CodeSymbol[] = [];
       for (const candidate of [...callerTargets].flatMap(name => callersByName.get(name) ?? [])) {
-        if (seenCallers.has(candidate.id)) continue;
+        if (seenCallers.has(candidate.id) || !previous.some(t=>componentMatches(index,scope.paths,candidate,t))) continue;
         if (candidate.file.endsWith(".xaml") && !previous.some(t => candidate.calls.some(name => symbolNames(t.name).includes(name)) && bindingMatches(index, candidate, t))) continue;
         if (candidate.qualifiedCalls && isTestFile(candidate.file) &&
             !candidate.qualifiedCalls.some(ref => callerTargets.has(ref) && byName.get(ref)?.length === 1)) continue;
@@ -126,7 +127,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
           found.push(candidate);
           const site = candidate.sites?.find(s => callerTargets.has(s.qualified ?? s.target));
           callers.push({ name: candidate.name, file: candidate.file, line: site?.line ?? candidate.line, hop });
-          for (const key of symbolNames(candidate.name)) nextTargets.add(key);
+          for (const key of contractKeys(candidate)) nextTargets.add(key);
         }
       }
       previous = found;
@@ -138,7 +139,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
     if (["interface","class","struct","trait","record"].includes(rootSym.kind)) {
       const language = index.files[rootSym.file].language;
       const peers = (byName.get(rootSym.name) ?? []).filter(s => s.kind === rootSym.kind && index.files[s.file].language === language);
-      for (const candidate of getLookup(index).implementationsByContract.get(rootSym.name) ?? []) {
+      for (const candidate of queryLookup(index).implementationsByContract.get(rootSym.name) ?? []) {
         if (index.files[candidate.file].language !== language) continue;
         // An unqualified base name alone cannot attribute a homonymous contract.
         if (peers.length !== 1) continue;

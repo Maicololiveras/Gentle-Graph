@@ -1,3 +1,4 @@
+import {profileData} from "./path-aliases.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -154,7 +155,7 @@ export function detectArchitecture(root: string, knownFiles: string[], manifests
   const tmp = dest + "." + randomUUID() + ".tmp";
   try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify({ fingerprint, profile }));
+    fs.writeFileSync(tmp, JSON.stringify({ ...profileData(root), fingerprint, profile }));
     fs.renameSync(tmp, dest);
   } catch { /* Read-only checkouts still return a profile. */ }
   finally { try { fs.rmSync(tmp, { force: true }); } catch { /* Best effort. */ } }

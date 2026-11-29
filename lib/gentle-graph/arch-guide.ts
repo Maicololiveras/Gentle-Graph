@@ -88,14 +88,21 @@ export function rankModules(index: GraphIndex, tokens: string[], limit: number):
         boundaries
       };
     })
-    .filter((m) => m.score > 0)
-    .sort((a, b) => b.score - a.score);
+    .filter((m) => m.score > 0);
 
-  const scoredModules = ranked.slice(0, limit);
-  const entry = index.files[ranked[0]?.file];
+  // Limit is bounded by the public schema. Keep the same stable tie order
+  // without sorting the complete inventory.
+  const scoredModules:ModuleRecommendation[]=[];
+  for(const module of ranked){
+    if(limit<=0 || scoredModules.length===limit && module.score<=scoredModules.at(-1).score)continue;
+    const before=scoredModules.findIndex(other=>other.score<module.score);
+    scoredModules.splice(before<0?scoredModules.length:before,0,module);
+    if(scoredModules.length>limit)scoredModules.pop();
+  }
+  const entry = index.files[scoredModules[0]?.file];
   if (scoredModules.length > 1 && entry?.imports.length) {
     const paths = new Set(Object.keys(index.files));
-    const imports = new Set(entry.imports.map(spec => resolveImport(entry.path, spec, paths)));
+    const imports = new Set(entry.imports.map(spec => resolveImport(entry.path, spec, paths,index.projectRoot)));
     const calls = new Set(entry.symbols.flatMap(symbol => symbol.calls));
     // Reserve one visible slot for the strongest intent-matching dependency
     // whose exported operation is actually called by the leading module.
@@ -111,7 +118,7 @@ export function rankModules(index: GraphIndex, tokens: string[], limit: number):
           intent.has(word) || intent.has(word + "ing") ||
           (word.endsWith("e") && intent.has(word.slice(0, -1) + "ing"))
         ).length;
-        if (matches > bestMatches) {
+        if (matches > bestMatches || matches>0 && matches===bestMatches && module.score>implementation.score) {
           bestMatches = matches;
           implementation = module;
         }

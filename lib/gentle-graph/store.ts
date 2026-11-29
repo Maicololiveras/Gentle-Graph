@@ -73,7 +73,7 @@ class LookupState {
     // Adapters resolve using membership tests. Track failed probes as well,
     // so a newly created higher-priority module changes existing import edges.
     const paths={has:(p:string)=>{probes.add(p);return Object.hasOwn(index.files,p);}} as Set<string>;
-    for(const spec of node.imports){const hit=resolveImport(file,spec,paths);if(hit)targets.add(hit);}
+    for(const spec of node.imports){const hit=resolveImport(file,spec,paths,index.projectRoot);if(hit)targets.add(hit);}
     for(const p of probes)attach(this.watched,p);
     for(const p of targets)attach(this.lookup.importers,p);
     this.probes.set(file,probes);this.targets.set(file,targets);
@@ -81,6 +81,7 @@ class LookupState {
 }
 const states=new WeakMap<GraphIndex,LookupState>();
 export function patchLookup(index:GraphIndex,changedPaths:Iterable<string>,removedPaths:Iterable<string>=[]){
+  existingBackend()?.markSqlChanges(index,changedPaths);
   const state=states.get(index);if(!state)return;
   const touched=new Set([...changedPaths,...removedPaths]),importers=new Set(touched);
   for(const file of touched){
@@ -99,6 +100,14 @@ export function getLookup(index:GraphIndex):GraphLookup{
   let state=states.get(index);
   if(!state){state=new LookupState();states.set(index,state);patchLookup(index,Object.keys(index.files));}
   return state.lookup;
+}
+export function queryLookup(index:GraphIndex){
+  const paths={has:(file:string)=>Object.hasOwn(index.files,file)} as Set<string>;
+  const lookup=existingBackend()?.sqlQueryLookup(index,(file,spec)=>resolveImport(file,spec,paths,index.projectRoot));
+  if(lookup)return lookup;
+  const memory=getLookup(index);
+  const {symbolByName,symbolById,importers,callersByName,implementationsByContract}=memory;
+  return {symbolByName,symbolById,importers,callersByName,implementationsByContract,partial:(term:string,limit:number)=>memory.symbols.filter(s=>s.id.toLowerCase().includes(term)).slice(0,limit)};
 }
 export function invalidateLookup(index:GraphIndex){states.delete(index);}
 
@@ -156,8 +165,13 @@ export function indexStamp(root:string){
 }
 export function loadGraphIndex(projectRoot:string):GraphIndex{
   const root=path.resolve(projectRoot);
+  if(!memoryIndexCache.has(root) && memoryIndexCache.size>=3){
+    const oldest=memoryIndexCache.keys().next().value;
+    clearMemoryCache(oldest);
+  }
   const stamp=indexStamp(root);
   const cached=memoryIndexCache.get(root);
+  if(cached){memoryIndexCache.delete(root);memoryIndexCache.set(root,cached);}
   if(cached && stamps.get(root)===stamp)return cached;
   if(cached && stamp.startsWith("sql:") && stamps.get(root)?.startsWith("sql:")){
     const changed=sqliteBackend().refreshSqlIndex(root,cached);

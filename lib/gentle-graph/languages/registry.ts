@@ -1,3 +1,4 @@
+import {resolveAlias} from "../path-aliases.ts";
 import path from "node:path";
 import { createRequire } from "node:module";
 import type { LanguageAdapter } from "./types.ts";
@@ -72,6 +73,11 @@ export function parseSourceFile(root: string, file: string, content: string, pre
   if (content.charCodeAt(0) === 0xfeff) content = content.slice(1);
   return preview && adapter.id === "typescript" ? lexicalTS(file, content) : adapter.parse(root, file, content);
 }
-export function resolveImport(file: string, spec: string, paths: Set<string>) {
-  return adapterFor(file)?.resolveRelativeImport?.(file, spec, paths);
+export function resolveImport(file: string, spec: string, paths: Set<string>, root?:string) {
+  if (/^\$(?:app(?:\/|$)|env(?:\/|$)|service-worker(?:\/|$))/.test(spec)) return null;
+  if(root && !spec.startsWith(".")){
+    const hit=resolveAlias(root,file,spec,paths);
+    if(hit!==undefined)return hit;
+  }
+  return adapterFor(file)?.resolveRelativeImport?.(file, spec, paths) ?? null;
 }
