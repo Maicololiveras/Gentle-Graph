@@ -22,7 +22,7 @@ export function reportABC(manifest){
     totals[key]=item;
   }
   Object.assign(manifest,{validRounds:valid,consolidated:totals});
-  const lines=["# Benchmark A/B/C","",out,"",manifest.error??("Rondas válidas: "+(valid.join(", ")||"ninguna"))];
+  const lines=["# Benchmark A/B/C","",out,"","Profile: "+(manifest.profile??"default"),"",manifest.error??("Rondas válidas: "+(valid.join(", ")||"ninguna"))];
   for(const [i,order] of manifest.orders.entries()){
     const group=rows.filter(row=>row.round===i+1);
     lines.push("","## Ronda "+(i+1)+" · "+order,"",table(["Brazo","Tests","TS",...fields],group.map(row=>[row.arm,row.tests,row.typecheck,...fields.map(k=>row[k])])),"");
@@ -31,6 +31,12 @@ export function reportABC(manifest){
       ...tools.map(t=>[t,...group.map(r=>String(r.tools[t]??0)+" ("+(r.nested[t]??0)+" anidadas)")]),
       ["Búsquedas",...group.map(r=>r.searches)],["Uso del grafo",...group.map(r=>r.graphUsed?"sí":"no")]
     ]));
+    const telem=group.find(r=>r.arm==="C")?.telemetry;
+    if(telem){
+      lines.push("","### Gentle Graph telemetry","",table(["Tool","Route","Boot ms","Work ms","Cache hit","Worktree","Matched call"],telem.calls.map(e=>[
+        e.tool,e.viaCodemode===null?"unknown":e.viaCodemode?"codemode":"direct",e.bootMs,e.workMs,e.cacheHit,e.worktreeRoot,e.linked
+      ])), "Unmatched captured calls: "+telem.missing+"; malformed rows: "+telem.malformed);
+    }
   }
   lines.push("","## Consolidado","","Tiempos en milisegundos. Un importe o una primera edición sin medición se conserva como N/D.","",
     table(["Métrica","Σ A","Media A","Σ B","Media B","Σ C","Media C","Ahorro C/A %","Ahorro C/B %"],

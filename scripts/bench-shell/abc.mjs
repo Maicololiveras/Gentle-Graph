@@ -7,11 +7,13 @@ import {deviceSession, runPi, runJobChild} from "./abc-auth.mjs";
 import {sessionMetrics} from "./session-metrics.mjs";
 import {capturePatch, cleanWorktrees} from "./abc-worktree.mjs";
 import {openWindowsJob} from "./abc-job.mjs";
+import {checkTools,isCodeGraph as isCG} from "./abc-loadout.mjs";
+import {collectTelemetry} from "./abc-telemetry.mjs";
 import {reportABC} from "./abc-report.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const graphRepo = path.resolve(here, "../..");
-const graphSHA = "0c286bfe967bc43a141284054834db5e5a0f1225";
+const graphSHA = "9534ef40d10707e6906874605c8ccdc169d89160";
 const shellSHA = "c9b59eab57a56224c76b99e1caa9bb94cb113dc8";
 const model = "openai-codex/gpt-6.2-sol";
 const orders = ["ABC","BCA","CAB"];
@@ -21,15 +23,15 @@ const save = (file,value) => fs.writeFileSync(file,JSON.stringify(value,null,2))
 const git = (root,...args) => execFileSync("git",["-C",root,...args],{windowsHide:true,encoding:"utf8",maxBuffer:64*1024*1024});
 const run = (bin,args,options={}) => execFileSync(bin,args,{windowsHide:true,encoding:"utf8",...options}).trim();
 const ps = (script,env=process.env) => run("powershell.exe",["-NoProfile","-NonInteractive","-Command",script],{env});
-const isCG = n => /^(?:mcp__codegraph__|codegraph_)/i.test(n);
 const isGG = n => n.startsWith("graph_");
-function checkTools(state,arm) {
-  const cg=state.active.some(n=>n.startsWith("mcp__codegraph__"));
-  const gg=state.active.includes("graph_guide");
-  return state.model===model && state.thinking==="high" && cg===(arm==="B") && gg===(arm==="C") &&
-    (arm==="B" || !state.registered.some(isCG)) && (arm==="C" || !state.registered.some(isGG)) &&
-    (arm!=="C" || ["graph_inspect","graph_impact","graph_register_pattern"].every(n=>state.registered.includes(n))) &&
-    state.registered.some(n=>/^gentle_|^gentle-/.test(n));
+
+export function profileArgs(argv){
+  const args=[...argv],i=args.indexOf("--profile");
+  const profile=i===-1?"default":args[i+1];
+  if(!["default","multilayer"].includes(profile))throw Error("Use --profile default or multilayer.");
+  if(i!==-1)args.splice(i,2);
+  const base=profile==="default"?here:path.join(here,"multilayer");
+  return {profile,args,taskFile:path.join(base,"task.txt"),verifier:path.join(base,"verify.mjs")};
 }
 function verify(cwd,env,args,file){
   const p=spawnSync(process.execPath,args,{cwd,env,windowsHide:true,encoding:"utf8",maxBuffer:64*1024*1024});
@@ -56,12 +58,13 @@ export function resolvePiRuntime(packagePath){
 
 export async function runABC(argv){
   if(argv.includes("--help")){
-    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules, Pi 1.6.0 (set GENTLE_ABC_PI_PACKAGE to an isolated pi-coding-agent package directory if needed), interactive Codex device authorization and a CodeGraph stdio entry in PI_CODING_AGENT_DIR/mcp.json or GENTLE_ABC_MCP_CONFIG.");
+    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules, Pi 1.6.0 (set GENTLE_ABC_PI_PACKAGE to an isolated pi-coding-agent package directory if needed), interactive Codex device authorization and a CodeGraph stdio entry in PI_CODING_AGENT_DIR/mcp.json or GENTLE_ABC_MCP_CONFIG.");
     return;
   }
   const cleanupCheck=argv.includes("--cleanup-check");
   const only=cleanupCheck || argv.includes("--preflight-only");
-  const positional=argv.filter(a=>a!=="--preflight-only" && a!=="--cleanup-check");
+  const {profile,args:profiledArgs,taskFile,verifier}=profileArgs(argv);
+  const positional=profiledArgs.filter(a=>a!=="--preflight-only" && a!=="--cleanup-check");
   if(positional.length!==1 || process.platform!=="win32" || process.versions.node.split(".")[0]!=="24")
     throw Error("ABC requires Windows, Node 24 and the path to the Gentle Shell checkout; use --abc --help.");
   const repo=fs.realpathSync(positional[0]);
@@ -88,6 +91,7 @@ export async function runABC(argv){
   const binary=run("where.exe",["codegraph"]).split(/\r?\n/).find(p=>/\.(exe|cmd|bat)$/i.test(p));
   if(!binary)throw Error("codegraph is missing from PATH.");
   const cgVersion=ps("& $env:GENTLE_ABC_VERSION_BIN --version; exit $LASTEXITCODE",{...process.env,GENTLE_ABC_VERSION_BIN:binary});
+  if(!/\b1\.6\.4\b/.test(cgVersion))throw Error("Expected CodeGraph 1.6.4, got "+cgVersion);
   const documents=ps("[Environment]::GetFolderPath('MyDocuments')");
   if(!documents)throw Error("Windows Documents folder unavailable.");
   const parent=path.join(documents,"Gentle-Graph","benchmarks",`abc-${graphSHA.slice(0,7)}-${shellSHA.slice(0,7)}`);
@@ -102,7 +106,7 @@ export async function runABC(argv){
     if(git(dest,"rev-parse","HEAD").trim()!==sha)throw Error("Unexpected HEAD at "+dest);
     fs.symlinkSync(modules,path.join(dest,"node_modules"),"junction");
   }
-  const manifest={out,graphSHA,shellSHA,harnessSHA:git(graphRepo,"rev-parse","HEAD").trim(),model,thinking:"high",
+  const manifest={out,profile,graphSHA,shellSHA,harnessSHA:git(graphRepo,"rev-parse","HEAD").trim(),model,thinking:"high",
     os:os.version()+" "+os.release()+" "+os.arch(),node:process.version,pi,piPackage:pkg,piBin:bin,piRuntime:cli,modules,typescript:ts,codegraph:cgVersion,binary,orders,arms:names,rows:[]};
   const environments=[];
   const retained=new Set();
@@ -113,7 +117,7 @@ export async function runABC(argv){
     const engine=path.join(temp,"engine");
     checkout(graphRepo,engine,graphSHA);
     const accessForPi=cleanupCheck ? ()=>({access:"local-cleanup-probe",expires:Date.now()+3600000}) : await deviceSession(cli);
-    const task=fs.readFileSync(path.join(engine,"scripts/bench-shell/task.txt"),"utf8");
+    const task=fs.readFileSync(taskFile,"utf8");
     fs.writeFileSync(path.join(out,"task.txt"),task);
     for(const [r,order] of orders.entries())for(const arm of order){
       const id="r"+(r+1)+"-"+names[arm],cwd=path.join(temp,id);
@@ -129,6 +133,7 @@ export async function runABC(argv){
         XDG_CONFIG_HOME:path.join(home,"config"),XDG_DATA_HOME:path.join(home,"data"),XDG_CACHE_HOME:path.join(home,"cache"),
         GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:"high",GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder};
       delete env.GENTLE_SHELL_CHILD_PACKAGE_INJECTION;
+      env.GENTLE_GRAPH_TELEMETRY=arm==="C"?"1":"0";
       if(arm==="B"){
         const server={...spec,exposure:"direct",toolExposure:{"*":"direct"},cwd,
           args:(spec.args??[]).map(s=>s.replaceAll("{worktree}",cwd))};
@@ -184,12 +189,20 @@ export async function runABC(argv){
       const activeFile=path.join(folder,"active-tools.json");
       const state=fs.existsSync(activeFile)?read(activeFile):null;
       const initializedAfter=fs.existsSync(e.cgDir);
-      const tests=verify(cwd,env,["--test",path.join(engine,"scripts/bench-shell/verify.mjs")],path.join(folder,"verification-tests.txt"));
+      const tests=verify(cwd,env,["--test",verifier],path.join(folder,"verification-tests.txt"));
       const typecheck=verify(cwd,env,[path.join(modules,"typescript/bin/tsc"),"--noEmit","-p","tsconfig.json"],path.join(folder,"verification-tsc.txt"));
+      const evidenceFile=path.join(folder,"mcp-success.jsonl");
+      const successes=fs.existsSync(evidenceFile)?fs.readFileSync(evidenceFile,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):[];
+      const telemetry=arm==="C"?collectTelemetry(cwd,folder,events):undefined;
+      for(const call of telemetry?.calls??[]){
+        if(call.linked || path.relative(cwd,call.worktreeRoot??"")!=="")continue;
+        tools[call.tool]=(tools[call.tool]??0)+1;
+        if(call.viaCodemode===true)nested[call.tool]=(nested[call.tool]??0)+1;
+      }
       const firstEdit=events.find(v=>v.tool==="edit");
       const row={round:e.r,arm,folder,tests,typecheck,agentExit:exit,elapsedMs,firstEditMs:firstEdit?firstEdit.time-start:null,
         patchBytes:null,turns:metric.turns,tokens:metric.measuredTurns===metric.turns && metric.turns?metric.tokens:null,
-        ...metric.totals,tools,nested,searches:events.filter(v=>v.search||["grep","rg","find"].includes(v.tool)).length,
+        ...metric.totals,tools,nested,telemetry,searches:events.filter(v=>v.search||["grep","rg","find"].includes(v.tool)).length,
         graphUsed:Object.keys(tools).some(arm==="B"?isCG:isGG),setupMs:e.setupMs,codegraphBefore:e.initialized,codegraphAfter:initializedAfter,
         models:[...metric.models],thinking:state?.thinking};
       row.valid=false;
@@ -199,7 +212,7 @@ export async function runABC(argv){
       const patch=capturePatch(cwd);
       fs.writeFileSync(path.join(folder,"changes.patch"),patch);
       row.patchBytes=patch.length;
-      row.valid=exit===0 && tests===0 && typecheck===0 && !!state && checkTools(state,arm) &&
+      row.valid=exit===0 && tests===0 && typecheck===0 && !!state && checkTools(state,arm,[...events,...successes]) &&
         !metric.failedTurn && metric.models.size===1 && metric.models.has(model) && row.tokens>0;
       save(path.join(folder,"results.json"),row);
       reportABC(manifest);

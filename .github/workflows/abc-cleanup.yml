@@ -4,11 +4,17 @@ on:
   pull_request:
     paths:
       - "scripts/bench-shell/abc*"
+      - "scripts/bench-shell/multilayer/**"
+      - "scripts/bench-gentle-shell.mjs"
       - ".github/workflows/abc-cleanup.yml"
 permissions:
   contents: read
 jobs:
   codegraph-cleanup:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [default, multilayer]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -47,15 +53,15 @@ jobs:
             @(git worktree list --porcelain; git -C benchmark-host worktree list --porcelain; Get-ChildItem -Directory ([IO.Path]::GetTempPath()) -Filter 'gentle-abc-*' | ForEach-Object FullName) -join "`n"
           }
           $before = Inventory
-          node scripts/bench-gentle-shell.mjs --abc benchmark-host --cleanup-check
+          node scripts/bench-gentle-shell.mjs --abc benchmark-host --profile ${{ matrix.profile }} --cleanup-check
           if ($LASTEXITCODE) {
-            $dir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Gentle-Graph/benchmarks/abc-0c286bf-c9b59ea'
+            $dir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Gentle-Graph/benchmarks/abc-9534ef4-c9b59ea'
             Get-ChildItem $dir -Recurse -Include prepare.log,preflight.log,cleanup.json,clean-typecheck.txt | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName -Tail 15 }
             throw 'Cleanup check failed'
           }
           if ((Inventory) -cne $before) { throw 'Worktree or temp directory inventory changed' }
-          $output = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Gentle-Graph/benchmarks/abc-0c286bf-c9b59ea'
+          $output = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Gentle-Graph/benchmarks/abc-9534ef4-c9b59ea'
           $run = Get-ChildItem $output -Directory | Sort-Object Name -Descending | Select-Object -First 1
           $summary = Get-Content (Join-Path $run.FullName summary.json) -Raw | ConvertFrom-Json
-          if ($summary.preflightCount -ne 9 -or !$summary.probeOnlyCredentials -or $summary.rows.Count -ne 0) { throw 'Unexpected run evidence' }
+          if ($summary.profile -ne "${{ matrix.profile }}" -or $summary.preflightCount -ne 9 -or !$summary.probeOnlyCredentials -or $summary.rows.Count -ne 0) { throw 'Unexpected run evidence' }
           Write-Host "Verified 9 RPC loadouts, 0 model sessions, identical worktree and directory inventories. CodeGraph $($summary.codegraph)."
