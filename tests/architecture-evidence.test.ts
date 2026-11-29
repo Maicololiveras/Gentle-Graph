@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {it,type TestContext} from "node:test";
+import {gitPathsSync} from "../lib/gentle-graph/git-scope.ts";
 import {coChanged} from "../lib/gentle-graph/history.ts";
 import {guardDiff} from "../lib/gentle-graph/diff-guard.ts";
 import {graphGuide,graphImpact,graphRegisterPattern} from "../lib/gentle-graph/index.ts";
@@ -43,6 +44,43 @@ it("updates history at HEAD and keeps temporal evidence separate from static cal
   assert.match(formatImpact(impact),/^CO-CHANGED: docs\/billing notes.md/m);
   assert.match(formatGuide(graphGuide("billing",{projectRoot:root})),/^CO-CHANGED: docs\/billing notes.md/m);
   assert.equal(coChanged(root,"billing.ts","other"),undefined);
+});
+
+it("reuses the stored HEAD from a fresh process with no Git executable",t=>{
+  const {root,git,write,commit}=fixture(t);
+  const profile=path.join(root,".gentle-graph/profile.json");
+  const start=performance.now();
+  gitPathsSync(root,["--version"]);
+  t.diagnostic("Git process baseline: "+(performance.now()-start).toFixed(2)+" ms");
+  write(".gentle-graph/profile.json",JSON.stringify({aliases:{stamp:"fixture"}}));
+  for(const revision of ["one","two"]){
+    write("billing.ts",revision);
+    write("notes.md",revision);
+    commit();
+  }
+  const lookup=new URL("../lib/gentle-graph/history.ts",import.meta.url).href;
+  function probe(){
+    const script=`import {gitPathsSync} from "../lib/gentle-graph/git-scope.ts";
+import {coChanged} from ${JSON.stringify(lookup)};
+      const start=performance.now();
+      const match=coChanged(process.cwd(),"billing.ts");
+      console.log(JSON.stringify({match,ms:performance.now()-start}));`;
+    const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toLowerCase()!=="path"));
+    return JSON.parse(execFileSync(process.execPath,["--input-type=module","-e",script],{
+      cwd:root,env:{...env,PATH:path.join(root,"empty-path")},windowsHide:true,encoding:"utf8"
+    }));
+  }
+  assert.equal(coChanged(root,"billing.ts"),"notes.md (2 commits)");
+  assert.equal(JSON.parse(fs.readFileSync(profile,"utf8")).aliases.stamp,"fixture");
+  git("pack-refs","--all");
+  const warm=probe();
+  assert.equal(warm.match,"notes.md (2 commits)");
+  t.diagnostic("persisted history lookup, fresh process: "+warm.ms.toFixed(2)+" ms");
+  write("other.ts","changed");
+  commit();
+  assert.equal(probe().match,undefined);
+  assert.equal(coChanged(root,"billing.ts"),"notes.md (2 commits)");
+  assert.equal(JSON.parse(fs.readFileSync(profile,"utf8")).history.headSha,git("rev-parse","HEAD").toString().trim());
 });
 
 it("shows one short registered example only for a creation intent in the requested package",t=>{

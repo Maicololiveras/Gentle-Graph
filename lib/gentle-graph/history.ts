@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {inflateSync} from "node:zlib";
+import {profileData,updateProfile} from "./profile.ts";
 import {rootLayout} from "./clean-index.ts";
 import {gitPathsSync} from "./git-scope.ts";
 
@@ -15,7 +16,16 @@ function currentHead(root:string){
   const ref=head.match(/^ref: (refs\/[\w./-]+)$/)?.[1];
   if(!ref || ref.includes(".."))return;
   try{return fs.readFileSync(path.join(layout.common,ref),"utf8").trim();}
-  catch{return gitPathsSync(root,["rev-parse","--verify","HEAD"])?.[0]?.trim();}
+  catch{
+    const packed=path.join(layout.common,"packed-refs");
+    if(fs.existsSync(packed)){
+      for(const line of fs.readFileSync(packed,"utf8").split(/\r?\n/)){
+        const [oid,name]=line.split(" ");
+        if(name===ref && /^[a-f0-9]{40,64}$/.test(oid))return oid;
+      }
+    }
+    return gitPathsSync(root,["rev-parse","--verify","HEAD"])?.[0]?.trim();
+  }
 }
 
 // A shallow boundary or an initial commit has zero parent diffs. Answer that
@@ -35,6 +45,11 @@ function hasNoParentDiff(root:string,head:string){
   }catch{return false;}
 }
 
+function safePath(file:unknown):file is string{
+  return typeof file==="string" && !!file && !path.win32.isAbsolute(file) && !/[\\:\x00-\x1f]/.test(file) &&
+    !file.split("/").some(part=>part===".." || part==="." || !part);
+}
+
 export function coChanged(root:string, anchor:string|undefined, scope?:string){
   if(!anchor)return;
   try {
@@ -42,19 +57,27 @@ export function coChanged(root:string, anchor:string|undefined, scope?:string){
     if(!head)return;
     let entry=cache.get(root);
     if(entry?.head!==head){
-      const commits:string[][]=[];
-      // At a repository root no pathspec is needed. Path-limited log forces
-      // Git to simplify history, even for a single bulk import with no parent.
-      const rows=hasNoParentDiff(root,head)?[]:gitPathsSync(root,["log","-n","30","--min-parents=1","--format=/%H","--name-only","--no-renames","-z",head,"--"]);
-      if(!rows)return;
-      let files:string[]|undefined;
-      for(const row of rows){
-        // A tracked path is relative, so a leading slash is reserved for headers.
-        if(row.startsWith("/")){files=[];commits.push(files);continue;}
-        const file=files?.length===0?row.replace(/^\n/,""):row;
-        if(files && !/[\r\n]/.test(file))files.push(file);
+      const saved=profileData(root).history;
+      if(saved?.version===1 && saved.headSha===head && Array.isArray(saved.commits) && saved.commits.length<=30 &&
+          saved.commits.every(group=>Array.isArray(group) && group.length<=64 && group.every(safePath))){
+        entry={head,commits:saved.commits};
+      }else{
+        const commits:string[][]=[];
+        if(!hasNoParentDiff(root,head)){
+          const rows=gitPathsSync(root,["log","-n","30","--min-parents=1","--format=/%H","--name-only","--no-renames","-z",head,"--"]);
+          if(!rows)return;
+          let files:string[]|undefined;
+          for(const row of rows){
+            // A tracked path is relative, so a leading slash is reserved for headers.
+            if(row.startsWith("/")){files=[];commits.push(files);continue;}
+            const file=files?.length===0?row.replace(/^\n/,""):row;
+            if(files && !/[\r\n]/.test(file))files.push(file);
+          }
+          const useful=commits.filter(group=>group.length>1 && group.length<=64 && group.every(safePath));
+          updateProfile(root,{history:{version:1,headSha:head,commits:useful}});
+          entry={head,commits:useful};
+        }else entry={head,commits};
       }
-      entry={head,commits};
       cache.set(root,entry);
       if(cache.size>3)cache.delete(cache.keys().next().value);
     }

@@ -1,7 +1,7 @@
-import {profileData} from "./path-aliases.ts";
+import {profileData,updateProfile} from "./profile.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 
 export interface ArchitectureProfile {
   architectures: string[];
@@ -34,10 +34,9 @@ export function detectArchitecture(root: string, knownFiles: string[], manifests
     return { file, text };
   });
   const fingerprint = hash.digest("hex");
-  const location = ".gentle-graph/profile.json";
   if(session?.fingerprint===fingerprint && session.profile)return session.profile;
   if(!session)try {
-    const cached = JSON.parse(readSmall(root, location));
+    const cached = profileData(root);
     if (cached.fingerprint === fingerprint && Array.isArray(cached.profile?.architectures)) return cached.profile;
   } catch { /* First scan or an older profile. */ }
 
@@ -151,13 +150,6 @@ export function detectArchitecture(root: string, knownFiles: string[], manifests
   // A host worker already has one lifetime and root. Keep the derived profile
   // there, avoiding a second atomic disk write alongside the durable graph.
   if(session){session.fingerprint=fingerprint;session.profile=profile;return profile;}
-  const dest = path.join(root, location);
-  const tmp = dest + "." + randomUUID() + ".tmp";
-  try {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify({ ...profileData(root), fingerprint, profile }));
-    fs.renameSync(tmp, dest);
-  } catch { /* Read-only checkouts still return a profile. */ }
-  finally { try { fs.rmSync(tmp, { force: true }); } catch { /* Best effort. */ } }
+  updateProfile(root,{fingerprint,profile});
   return profile;
 }
