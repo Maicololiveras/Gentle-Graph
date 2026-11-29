@@ -60,8 +60,7 @@ it("reuses the stored HEAD from a fresh process with no Git executable",t=>{
   }
   const lookup=new URL("../lib/gentle-graph/history.ts",import.meta.url).href;
   function probe(){
-    const script=`import {gitPathsSync} from "../lib/gentle-graph/git-scope.ts";
-import {coChanged} from ${JSON.stringify(lookup)};
+    const script=`import {coChanged} from ${JSON.stringify(lookup)};
       const start=performance.now();
       const match=coChanged(process.cwd(),"billing.ts");
       console.log(JSON.stringify({match,ms:performance.now()-start}));`;
