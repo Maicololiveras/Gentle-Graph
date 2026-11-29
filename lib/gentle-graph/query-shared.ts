@@ -1,14 +1,15 @@
+import {aliasProjection} from "./path-aliases.ts";
 import {moduleProjection,ModuleReadBatch,readModuleBatch,readModuleBatchSync} from "./impact-modules.ts";
 import {projectionArgs,projectionPattern} from "./git-projection.ts";
 import fs from "node:fs";
 import path from "node:path";
 import type { GraphIndex, CodeSymbol } from "./types.ts";
-import {getLookup,symbolNames} from "./store.ts";
+import {queryLookup,symbolNames} from "./store.ts";
 import {gitGrepFiles,gitGrepFilesSync,requireGitPaths,gitPathsSync,type GitSnapshot} from "./git-scope.ts";
 import {indexSpecificFiles,syncGraphIndex} from "./indexer.ts";
 export function bindingMatches(index: GraphIndex, view: CodeSymbol, target: CodeSymbol) {
   if (!view.file.endsWith(".xaml") || target.kind !== "property") return true;
-  const owners = getLookup(index).symbolByName.get(target.name)?.filter(s => s.kind === "property") ?? [];
+  const owners = queryLookup(index).symbolByName.get(target.name)?.filter(s => s.kind === "property") ?? [];
   const contexts = index.files[view.file + ".cs"]?.dataContexts ?? [];
   if (!contexts.length) return owners.length === 1;
   const containsContext = (s: CodeSymbol) => index.files[s.file]?.symbols.some(type =>
@@ -68,7 +69,7 @@ export function runSync<T>(root:string, steps:QuerySteps<T>,deadline=Infinity):T
     const remaining=Math.min(4000,Math.ceil(deadline-performance.now()));
     const rows=remaining<=0?null:step.value instanceof ModuleReadBatch
       ?readModuleBatchSync(root,step.value.files,deadline):step.value===moduleProjection
-      ?gitPathsSync(root,projectionArgs,true,projectionPattern,remaining)
+      ?gitPathsSync(root,projectionArgs,true,projectionPattern+aliasProjection(root),remaining)
       :gitGrepFilesSync(root,step.value as string[],Infinity,remaining);
     step=steps.next(rows);
   }
@@ -80,11 +81,12 @@ export async function runAsync<T>(
   deadline = Infinity, prefetchModuleImports = false
 ): Promise<T> {
   async function readProjection() {
-    const cached = state && (state.projection ?? projections.get(state));
+    const extra=aliasProjection(root);
+    const cached = !extra && state && (state.projection ?? projections.get(state));
     if (cached) return cached;
     const remaining = Math.max(1, Math.min(4000, Math.ceil(deadline - performance.now())));
-    const rows = await requireGitPaths(root, projectionArgs, projectionPattern, remaining);
-    if (state && rows) projections.set(state, rows);
+    const rows = await requireGitPaths(root, projectionArgs, projectionPattern+extra, remaining);
+    if (!extra && state && rows) projections.set(state, rows);
     return rows;
   }
 

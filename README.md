@@ -73,3 +73,14 @@ node scripts/bench-telemetry.mjs
 ```
 
 The audit emits JSON to stdout and writes `audit.json` and `audit.md` with `--out`. It joins Pi session IDs and tool call IDs across transcripts, result details and active/rotated logs. Use repeatable `--telemetry <file>` for archived worktrees. Copy logs before deleting a disposable worktree. Child roles are joined from Gentle Shell's sibling `tasks/*.json` by session path. A launcher that knows a child's role can also set `GENTLE_GRAPH_ACTOR_ROLE`. Missing roles or parent-call evidence remain unknown. Registered tools alone do not imply use. A warm worker can miss the query cache. Root comparisons require a session cwd and may differ for explicit projectRoot overrides. Scope stays null until scoped queries are implemented.
+
+### Monorepo queries
+
+Pass a project-relative `scope` (for example `packages/billing`) to
+`graph_guide` or `graph_impact` to include that subtree and its direct
+imports. Use an unscoped impact query for workspace-wide consumers.
+
+The resolver reads literal TypeScript and JavaScript path mappings, SvelteKit
+aliases, Go module names and Cargo workspace members. Config files are read
+as text. Their timestamps and sizes are checked between queries, so a running
+worker can pick up remapped imports. SvelteKit virtual modules remain unresolved.

@@ -2,7 +2,7 @@ import path from "node:path";
 import {existsSync} from "node:fs";
 import { MessageChannel, Worker } from "node:worker_threads";
 
-import {prepareColdScope,clearGitSession,GitScopeError} from "./git-scope.ts";
+import {prepareColdScope,forgetGitRoot,clearGitSession,GitScopeError} from "./git-scope.ts";
 
 export interface Query {
   kind: "guide" | "inspect" | "impact";
@@ -10,6 +10,7 @@ export interface Query {
   term: string;
   limit?: number;
   depth?: number;
+  scope?:string;
   includeSnippets?: boolean;
 }
 
@@ -22,6 +23,7 @@ interface WorkerReply {
 }
 
 export interface QueryReply extends WorkerReply {
+  scope?:string;
   engineMs: number;
   bootMs: number;
   workMs: number;
@@ -33,6 +35,7 @@ interface Lane {
   tail: Promise<unknown>;
   stopping?: Promise<number>;
   closed?: boolean;
+  idle?:NodeJS.Timeout;
   pending: Map<string, Promise<QueryReply>>;
 }
 
@@ -102,7 +105,7 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number): Promise<
 
     function complete(reply: WorkerReply) {
       const end = performance.now();
-      resolve({...reply, engineMs:end - requestedAt, bootMs, workMs:end - workStarted});
+      resolve({...reply, ...(query.scope?{scope:query.scope}:{}), engineMs:end - requestedAt, bootMs, workMs:end - workStarted});
     }
 
     function finish() {
@@ -153,7 +156,7 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number): Promise<
     worker.once("error", error);
     async function send() {
       // Run the first Git commands while Node loads the language adapters in the worker.
-      const prepared = cold ? await prepareColdScope(query.root, query.kind !== "guide" ? query.term : undefined, query.kind === "impact") : undefined;
+      const prepared = cold ? await prepareColdScope(query.root, !query.scope && query.kind !== "guide" ? query.term : undefined, query.kind === "impact") : undefined;
       if(started!==undefined)console.error(JSON.stringify({graphProfile:"scope",kind:query.kind,cold,ms:performance.now()-started}));
       if (lane.worker === worker) worker.postMessage({queryId,query, prepared, inventoryReady:started === undefined ? undefined : performance.now()});
     }
@@ -174,6 +177,8 @@ export function sessionQueryDetails(input: Query): Promise<QueryReply> {
     lane = {tail: Promise.resolve(), pending: new Map()};
     lanes.set(query.root, lane);
   }
+  clearTimeout(lane.idle);
+  lanes.delete(query.root);lanes.set(query.root,lane);
   const key = JSON.stringify(query);
   const active = lane.pending.get(key);
   if (active) return active;
@@ -181,7 +186,19 @@ export function sessionQueryDetails(input: Query): Promise<QueryReply> {
   const result = lane.tail.catch(() => {}).then(() => dispatch(lane, query, requestedAt));
   lane.pending.set(key, result);
   lane.tail = result;
-  const cleanup = () => lane.pending.delete(key);
+  const cleanup = () => {
+    lane.pending.delete(key);
+    if(lane.pending.size || lane.closed)return;
+    const release=(root:string,entry:Lane)=>{
+      if(lanes.get(root)!==entry || entry.pending.size)return;
+      lanes.delete(root);forgetGitRoot(root);void closeLane(entry);
+    };
+    lane.idle=setTimeout(()=>release(query.root,lane),60000).unref();
+    for(const [root,entry] of lanes){
+      if(lanes.size<=3)break;
+      release(root,entry);
+    }
+  };
   result.then(cleanup, cleanup);
   return result;
 }
@@ -190,7 +207,10 @@ export async function closeQuerySessions() {
   const active = [...lanes.values()];
   lanes.clear();
   clearGitSession();
-  await Promise.all(active.map(async lane => {
+  await Promise.all(active.map(closeLane));
+}
+async function closeLane(lane:Lane){
+    clearTimeout(lane.idle);
     lane.closed = true;
     await lane.tail.catch(() => {});
     await lane.stopping;
@@ -206,7 +226,6 @@ export async function closeQuerySessions() {
       });
     }
     await Promise.all([worker?.terminate(),lane.compiler?.terminate()]);
-  }));
 }
 
 const textResults=new WeakMap<Promise<QueryReply>,Promise<string>>();

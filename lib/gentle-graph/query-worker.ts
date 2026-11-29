@@ -1,3 +1,4 @@
+import {refreshAliases} from "./path-aliases.ts";
 import {existsSync} from "node:fs";
 import path from "node:path";
 import {attachCompiler, type CompilerConnection} from "./compiler-client.ts";
@@ -21,7 +22,7 @@ if (initial.compiler) attachCompiler(initial.compiler);
 
 const profileCache={};
 let previews:ReturnType<typeof previewTrackedGuide>;
-if(initial.kind==="guide" && process.platform==="win32"){
+if(!initial.scope && initial.kind==="guide" && process.platform==="win32"){
   const tracked=coldTrackedPaths(initial.root);
   if(tracked)previews=previewTrackedGuide(initial.root,initial.term,tracked);
 }
@@ -32,7 +33,7 @@ async function handle(q:Query,prepared?:Prepared,degraded=false){
   const deadline=performance.now()+1450;
   let state=degraded?null:prepared ? prepared[0] : await gitSnapshot(q.root,JSON.stringify([q.kind,q.term])).catch(e=>{if(!(e instanceof GitScopeError))throw e;degraded=true;return null;});
   if(prepared && state){state.inventory=prepared[1]??undefined;adoptGitSnapshot(state); }
-  const key=JSON.stringify(q);
+  const key=JSON.stringify(q)+refreshAliases(q.root);
   const cacheKey=key+indexStamp(q.root);
   const cached=state?.results.get(cacheKey);
   if(cached!==undefined)return {...cached,cacheHit:true};
@@ -49,7 +50,7 @@ async function handle(q:Query,prepared?:Prepared,degraded=false){
   const started=performance.now();
   beginGraphWrites(q.root);
   try {
-  const scope=degraded?cachedScope(q.root):syncGraphIndex(q.root,{inventory,dirty:state?.dirty,refresh:true});
+  const scope=degraded && !q.scope?cachedScope(q.root):syncGraphIndex(q.root,{scope:q.scope,inventory:degraded?{files:cachedScope(q.root).knownFiles,untracked:[]}:inventory,dirty:state?.dirty,refresh:true});
   if(timings)timings.scope=performance.now()-started;
   mode=scope.degraded?"degraded":scope.mode;
   if(q.kind==="guide"){

@@ -216,6 +216,11 @@ export function writeSqlIndex(root:string,index:GraphIndex,changed:Set<string>,p
     s.db.exec("DELETE FROM metadata");
     s.sql("INSERT INTO metadata VALUES(8,?)").run(index.updatedAt);
   });
+  if(timestamps.has(index))for(const file of changed){
+    const mtime=timestamps.get(index).get(file);
+    if(mtime!==undefined)lazyFile(s,index,file,mtime);
+    overlays.get(index)?.delete(file);
+  }
 }
 export function searchSqlFiles(root:string,intent:string,limit=15):string[]{
   const words=intent.match(/[\p{L}\p{N}_]+/gu);
@@ -240,4 +245,51 @@ export function sqlArchitectureSignals(root:string):string[]{
 }
 export function uniqueSqlSymbol(root:string,name:string){
   return open(root).sql("SELECT 1 FROM symbols WHERE name=? LIMIT 2").all(name).length===1;
+}
+
+// Queries read candidate rows from the database, then reconcile unpublished
+// file deltas. A changed file can introduce a key absent from the SQL index.
+const overlays=new WeakMap<GraphIndex,Set<string>>();
+export function markSqlChanges(index:GraphIndex,files:Iterable<string>){
+  if(!timestamps.has(index))return;
+  let overlay=overlays.get(index);
+  if(!overlay)overlays.set(index,overlay=new Set());
+  for(const f of files)overlay.add(f);
+}
+export function sqlQueryLookup(index:GraphIndex, resolve:(from:string,spec:string)=>string|null){
+  if(!timestamps.has(index))return;
+  const s=open(index.projectRoot);
+  const changed=overlays.get(index)??new Set<string>();
+  function selected(rows:Iterable<Record<string,unknown>>,predicate:(sym:CodeSymbol)=>boolean){
+    const files=new Set<string>();
+    for(const row of rows)files.add(String(row.file_path));
+    for(const file of changed)files.add(file);
+    return [...files].flatMap(file=>(changed.has(file)?index.files[file]:readFile(s,file))?.symbols.filter(predicate)??[]);
+  }
+  const short=(name:string)=>name.split(/::|\./).at(-1);
+  function byName(name:string){
+    const rows=s.sql("SELECT DISTINCT file_path FROM symbols WHERE name=? OR substr(name,-length(?)-1)='.'||? OR substr(name,-length(?)-2)='::'||?").iterate(name,name,name,name,name);
+    return selected(rows,sym=>sym.name===name||short(sym.name)===name);
+  }
+  function edge(kind:string,name:string){
+    return selected(s.sql("SELECT DISTINCT from_file AS file_path FROM edges WHERE to_name=? AND kind=?").iterate(name,kind),
+      sym=>(kind==="call"?sym.calls:sym.contracts)?.includes(name));
+  }
+  return {
+    symbolByName:{get:byName,has:(name:string)=>byName(name).length>0},
+    symbolById:{get:(id:string)=>id.includes("#")?index.files[id.split("#")[0]]?.symbols.findLast(sym=>sym.id===id):undefined},
+    callersByName:{get:(term:string)=>edge("call",term)},
+    implementationsByContract:{get:(term:string)=>edge("implements",term)},
+    importers:{get:(target:string)=>{
+      const paths=new Set<string>();
+      for(const row of s.sql("SELECT from_file,to_name FROM edges WHERE kind='import'").iterate()){
+        const file=String(row.from_file);
+        if(!changed.has(file)&&resolve(file,String(row.to_name))===target)paths.add(file);
+      }
+      for(const file of changed)if(index.files[file]?.imports.some(spec=>resolve(file,spec)===target))paths.add(file);
+      return paths;
+    }},
+    partial:(term:string,limit:number)=>selected(s.sql("SELECT DISTINCT file_path FROM symbols WHERE instr(lower(public_id),?)>0").iterate(term),
+      sym=>sym.id.toLowerCase().includes(term)).slice(0,limit)
+  };
 }

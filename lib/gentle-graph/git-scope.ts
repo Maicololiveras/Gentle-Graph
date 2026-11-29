@@ -241,6 +241,7 @@ export interface GitSnapshot {
 }
 const snapshots=new Map<string,GitSnapshot>();
 export function adoptGitSnapshot(state:GitSnapshot){snapshots.set(state.root,state);}
+export function forgetGitRoot(root:string){snapshots.delete(root);layouts.delete(root);}
 export function clearGitSession(){snapshots.clear();layouts.clear();}
 
 function controlFiles(root:string,layout:GitLayout):string[]{
@@ -478,7 +479,7 @@ export async function gitGrepFiles(root:string,literal:string|string[],maxFiles=
     if(rows===null)return null;
     files=rows.filter(isIndexableFile);
     if(snapshot){
-      if(snapshot.greps.size>=96)snapshot.greps.delete(snapshot.greps.keys().next().value);
+      if(snapshot.greps.size>=64)snapshot.greps.delete(snapshot.greps.keys().next().value);
       snapshot.greps.set(key,files);
     }
   }

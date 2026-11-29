@@ -34,7 +34,7 @@ export function queryEvent(tool:GraphTool, callId:string, root:string, sessionId
     isChild, worktreeRoot:path.resolve(root), tool, viaCodemode, bootMs:reply?.bootMs ?? null,
     workMs:reply?.workMs ?? null, engineMs:reply?.engineMs ?? elapsed, cacheHit:reply?.cacheHit ?? null,
     mode:reply?.mode ?? "unknown", indexed:reply?.indexed ?? null, charsOut:reply?.text.length ?? 0,
-    partial:reply?.partial ?? null, scope:null, error
+    partial:reply?.partial ?? null, scope:reply?.scope ?? null, error
   };
 }
 

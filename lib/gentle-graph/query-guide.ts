@@ -3,7 +3,8 @@ import path from "node:path";
 import fs from "node:fs";
 import { detectArchitecture,type ArchitectureCache } from "./arch-detector.ts";
 import { rankModules, recommendPath, tokenizeIntent, isFixturePath } from "./arch-guide.ts";
-import { graphInspect } from "./query-inspect.ts";
+import {runSync} from "./query-shared.ts";
+import { inspectSteps } from "./query-inspect.ts";
 import { getLookup,loadArchGuide,searchIndexedFiles,saveGraphIndex } from "./store.ts";
 import { isTestFile,resolveImport } from "./languages/registry.ts";
 import { indexSpecificFiles, listWorkspaceFiles, syncGraphIndex } from "./indexer.ts";
@@ -14,10 +15,10 @@ import type { GuideRecommendation, CodeSymbol, GraphIndex, FileNode } from "./ty
  */
 export function graphGuide(
   intent: string,
-  options: { projectRoot?: string; limit?: number; includeSnippets?: boolean } = {}
+  options: { projectRoot?: string; scope?:string; limit?: number; includeSnippets?: boolean } = {}
 ): GuideRecommendation {
   const resolved = path.resolve(options.projectRoot ?? process.cwd());
-  return guideFromScope(intent,options,resolved,syncGraphIndex(resolved));
+  return guideFromScope(intent,options,resolved,syncGraphIndex(resolved,{scope:options.scope}));
 }
 function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>){
     const tokens = words.includes("configuration") ? [...words, "config"] : words;
@@ -44,11 +45,12 @@ export function previewTrackedGuide(root:string,intent:string,tracked:string[]){
   indexSpecificFiles(root,ranked.map(row=>row.file),{index,paths:new Set(knownFiles),preview:true,deferSave:new Set()});
   return index.files;
 }
-export function guideFromScope(intent:string,options:{limit?:number;includeSnippets?:boolean},resolved:string,scope:ReturnType<typeof syncGraphIndex>,profileCache?:ArchitectureCache, prepared?:Record<string,FileNode>){
+export function guideFromScope(intent:string,options:{limit?:number;includeSnippets?:boolean;scope?:string},resolved:string,scope:ReturnType<typeof syncGraphIndex>,profileCache?:ArchitectureCache, prepared?:Record<string,FileNode>){
   let index = scope.index;
   let sqlGuide=false;
   const words = tokenizeIntent(intent);
-  const rules = loadArchGuide(resolved);
+  const allRules = loadArchGuide(resolved);
+  const rules=options.scope?{...allRules,patterns:allRules.patterns.filter(p=>scope.paths.has(p.entry.split("#")[0])||p.files.some(f=>scope.paths.has(f)))}:allRules;
   if (scope.mode === "jit") {
     const referenced=new Set(rules.patterns.flatMap(p=>[p.entry.split("#")[0],...p.files]));
     const hits=searchIndexedFiles(resolved,intent);
@@ -69,7 +71,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       const pending=seeds.filter(({file})=>{
         const node=index.files[file];
         return node.preview || node.imports.some(spec=>{
-          const target=resolveImport(file,spec,scope.paths);
+          const target=resolveImport(file,spec,scope.paths,resolved);
           return target && !scope.index.files[target];
         });
       });
@@ -79,7 +81,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       try{saveGraphIndex(resolved,scope.index,changed);}catch{/* Read-only checkouts retain the in-memory guide. */}
     }
     if(sqlGuide)for(const seed of seeds)for(const spec of index.files[seed.file]?.imports??[]){
-      const neighbor=resolveImport(seed.file,spec,scope.paths);
+      const neighbor=resolveImport(seed.file,spec,scope.paths,resolved);
       if(neighbor && scope.index.files[neighbor])index.files[neighbor]=scope.index.files[neighbor];
     }
   }
@@ -147,12 +149,13 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const symbol=operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
     if (!symbol) continue;
     module.coordinate=symbol.name+" L"+symbol.line+"-"+symbol.endLine;
-    const callers=lookup.callersByName.get(symbol.name)??[];
+    const short=symbol.name.split(/::|\./).at(-1);
+    const callers=lookup.callersByName.get(symbol.name)??(lookup.symbolByName.get(short)?.length===1?lookup.callersByName.get(short):[])??[];
     const caller=callers.find(s=>s.file===entry?.path && s.file!==module.file) ?? callers.find(s=>s.file!==module.file);
     if(caller && lookup.symbolByName.get(symbol.name)?.length===1 && (!sqlGuide || sqliteBackend().uniqueSqlSymbol(resolved,symbol.name))){
       try {
         const lines=fs.readFileSync(path.join(resolved,caller.file),"utf8").split(/\r?\n/);
-        const name=symbol.name.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+        const name=short.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
         const call=new RegExp("\\b"+name+"\\s*\\(");
         for(let line=caller.line;line<=caller.endLine;line++) if(call.test(lines[line-1]??"")){
           module.caller=caller.file+":"+line;break;
@@ -168,7 +171,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const candidates = guide.recommendedModules.flatMap(module => index.files[module.file]?.symbols ?? []);
     const score = (s: CodeSymbol) => Number(s.exported) + 4 * tokens.filter(t => s.name.toLowerCase().includes(t)).length;
     const selected = candidates.sort((a,b) => score(b)-score(a)).slice(0,3);
-    guide.subgraph = selected.flatMap(s => graphInspect(s.id, {projectRoot:resolved, maxMatches:1}));
+    guide.subgraph = selected.flatMap(s => runSync(resolved,inspectSteps(s.id,{maxMatches:1},resolved,scope)));
   }
   return guide;
 }

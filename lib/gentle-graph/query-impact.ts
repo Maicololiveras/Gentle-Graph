@@ -1,7 +1,7 @@
 import {moduleImpact,moduleProjection,jsModule,possibleModuleDefinitions} from "./impact-modules.ts";
 import {GitScopeError} from "./git-scope.ts";
 import path from "node:path";
-import { getLookup,loadArchGuide,symbolNames } from "./store.ts";
+import { queryLookup,loadArchGuide,symbolNames } from "./store.ts";
 import { isTestFile } from "./languages/registry.ts";
 import { indexSpecificFiles,syncGraphIndex,syncSymbolIndex,cachedScope } from "./indexer.ts";
 import fs from "node:fs";
@@ -11,13 +11,13 @@ import type {CodeSymbol,ImpactResult,SymbolRef} from "./types.ts";
  * @gentle-domain graph
  * @gentle-reuse Calcula el radio de impacto (directo y transitivo), tests relacionados y patrones afectados.
  */
-export function graphImpact(target:string, options:{projectRoot?: string; budgetMs?:number}={}):ImpactResult {
+export function graphImpact(target:string, options:{projectRoot?: string; scope?:string; budgetMs?:number}={}):ImpactResult {
   const root=path.resolve(options.projectRoot??process.cwd());
   const deadline=performance.now()+Math.min(1500,Math.max(0,options.budgetMs??1500));
-  try{return runSync(root,impactSteps(target,options,root,syncSymbolIndex(root),deadline),deadline);}
+  try{return runSync(root,impactSteps(target,options,root,options.scope?syncGraphIndex(root,{scope:options.scope}):syncSymbolIndex(root),deadline),deadline);}
   catch(error){if(!(error instanceof GitScopeError))throw error;return runSync(root,impactSteps(target,options,root,cachedScope(root),deadline),deadline);}
 }
-export function* impactSteps(target:string, options:{projectRoot?: string; budgetMs?:number},resolved:string,scope:ReturnType<typeof syncGraphIndex>, deadline:number,checkpoint?:(partial:ImpactResult)=>void):QuerySteps<ImpactResult> {
+export function* impactSteps(target:string, options:{projectRoot?: string; scope?:string; budgetMs?:number},resolved:string,scope:ReturnType<typeof syncGraphIndex>, deadline:number,checkpoint?:(partial:ImpactResult)=>void):QuerySteps<ImpactResult> {
   const { index } = scope;
   const search = searchFrontier(resolved, scope,deadline);
   const isFile = scope.paths.has(target);
@@ -34,7 +34,7 @@ export function* impactSteps(target:string, options:{projectRoot?: string; budge
     }
   }
   function identifyRoots(){
-    const lookup=getLookup(index);
+    const lookup=queryLookup(index);
     const exact=lookup.symbolById.get(target);
     return exact?[exact]:isFile?index.files[target]?.symbols??[]:lookup.symbolByName.get(target)??[];
   }
@@ -58,7 +58,7 @@ export function* impactSteps(target:string, options:{projectRoot?: string; budge
     }
     return live.get(file)!;
   }
-  const alternatives = isFile ? [] : (getLookup(index).symbolByName.get(target) ?? []).filter(s => s.kind === "property" && exists(s.file));
+  const alternatives = isFile ? [] : (queryLookup(index).symbolByName.get(target) ?? []).filter(s => s.kind === "property" && exists(s.file));
   if (alternatives.length > 1) return { target, alternatives: alternatives.map(s => s.id),
     directCallers: [], transitiveCallers: [], affectedFiles: [], relatedTests: [], affectedPatterns: [] };
   const guide = loadArchGuide(resolved);
@@ -100,11 +100,11 @@ export function* impactSteps(target:string, options:{projectRoot?: string; budge
   }
 
   function traverse() {
-    const { importers, symbolById, symbolByName, callersByName } = getLookup(index);
+    const { importers, symbolById, symbolByName, callersByName } = queryLookup(index);
     const byId = symbolById.get(target);
     const roots = byId ? [byId] : index.files[target]?.symbols ?? symbolByName.get(target) ?? [];
     const seen = new Set(roots.map(s => s.id));
-    let frontier = roots.length ? roots.flatMap(s => [...symbolNames(s.name), ...(s.contracts ?? [])]) : [target];
+    let frontier = roots.length ? roots.flatMap(s => [...(s.file.endsWith(".svelte") && /\.(prop|event)\./.test(s.name)?[s.name]:symbolNames(s.name)), ...(s.contracts ?? [])]) : [target];
     const directCallers: SymbolRef[] = [];
     const transitiveCallers: SymbolRef[] = [];
     let previous = roots;

@@ -95,7 +95,7 @@ export function rankModules(index: GraphIndex, tokens: string[], limit: number):
   const entry = index.files[ranked[0]?.file];
   if (scoredModules.length > 1 && entry?.imports.length) {
     const paths = new Set(Object.keys(index.files));
-    const imports = new Set(entry.imports.map(spec => resolveImport(entry.path, spec, paths)));
+    const imports = new Set(entry.imports.map(spec => resolveImport(entry.path, spec, paths,index.projectRoot)));
     const calls = new Set(entry.symbols.flatMap(symbol => symbol.calls));
     // Reserve one visible slot for the strongest intent-matching dependency
     // whose exported operation is actually called by the leading module.

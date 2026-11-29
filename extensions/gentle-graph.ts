@@ -21,6 +21,7 @@ function resolveRoot(explicitRoot?: string, ctxCwd?: string): string {
 
 const GuideParams = Type.Object({
 	intent: Type.String(),
+  scope: Type.Optional(Type.String()),
 	includeSnippets: Type.Optional(Type.Boolean()),
 	projectRoot: Type.Optional(Type.String()),
 	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
@@ -34,6 +35,7 @@ const InspectParams = Type.Object({
 
 const ImpactParams = Type.Object({
 	target: Type.String(),
+  scope: Type.Optional(Type.String()),
 	projectRoot: Type.Optional(Type.String()),
 });
 
@@ -83,14 +85,14 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 		description: "Find reusable modules, patterns and contracts.",
 		parameters: GuideParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const { intent, projectRoot, limit, includeSnippets } = params as {
-				intent: string;
+			const { intent, scope, projectRoot, limit, includeSnippets } = params as {
+				intent: string; scope?:string;
 				projectRoot?: string;
 				limit?: number;
 				includeSnippets?: boolean;
 			};
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			return timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"guide",term:intent,root, limit, includeSnippets}));
+			return timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets}));
 		},
 	});
 
@@ -118,9 +120,9 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 		description: "Find dependent files and related tests.",
 		parameters: ImpactParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const { target, projectRoot } = params as { target: string; projectRoot?: string };
+			const { target, scope, projectRoot } = params as { target: string; scope?:string; projectRoot?: string };
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			return timedQuery(_toolCallId, "graph_impact", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"impact",term:target,root}));
+			return timedQuery(_toolCallId, "graph_impact", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"impact",term:target,scope,root}));
 		},
 	});
 
