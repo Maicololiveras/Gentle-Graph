@@ -13,7 +13,7 @@ import {reportABC} from "./abc-report.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const graphRepo = path.resolve(here, "../..");
-const graphSHA = "9534ef40d10707e6906874605c8ccdc169d89160";
+const graphSHA = "a691e390304e5860914f478ba59a160bb79cb211";
 const shellSHA = "c9b59eab57a56224c76b99e1caa9bb94cb113dc8";
 const model = "openai-codex/gpt-6.2-sol";
 const orders = ["ABC","BCA","CAB"];

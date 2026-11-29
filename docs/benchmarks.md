@@ -53,7 +53,7 @@ Run the nine-session launcher from the Gentle Graph checkout. The launcher pins 
 | --- | --- |
 | A | Gentle Shell at `c9b59eab57a56224c76b99e1caa9bb94cb113dc8` |
 | B | Same host plus CodeGraph over stdio MCP with direct exposure |
-| C | Same host plus Gentle Graph at `9534ef40d10707e6906874605c8ccdc169d89160` |
+| C | Same host plus Gentle Graph at `a691e390304e5860914f478ba59a160bb79cb211` |
 
 Use Windows, Node 24, Git, TypeScript 5.9.3, Pi 1.6.0 and CodeGraph 1.6.4 on PATH. Both Git clones must contain the pinned commits. The launcher uses the host's installed modules by default. Set `GENTLE_ABC_MODULES` to an alternate modules directory if necessary. If the host supplies a different Pi version, set `GENTLE_ABC_PI_PACKAGE` to the isolated 1.6.0 **package directory containing package.json**.
 
@@ -67,6 +67,6 @@ Authorize the device code in your browser when prompted. The launcher uses a ded
 
 The launcher uses `openai-codex/gpt-6.2-sol` with high reasoning and the selected task in orders ABC, BCA and CAB. It runs the pinned verifier and TypeScript separately. It retains verification failures and computes totals over rounds where all three arms were valid. A missing first edit is recorded as unavailable. Nested tool calls use Pi's parent call IDs.
 
-Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-9534ef4-c9b59ea`. Each run has its own evidence directory. Read `summary.json` and `informe-abc.md` alongside per-arm transcripts, patches and verification logs. Savings are `100 × (reference − C) / reference`; positive values mean C used less. A preflight failure produces no comparable rounds.
+Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-a691e39-c9b59ea`. Each run has its own evidence directory. Read `summary.json` and `informe-abc.md` alongside per-arm transcripts, patches and verification logs. Savings are `100 × (reference − C) / reference`; positive values mean C used less. A preflight failure produces no comparable rounds.
 
 [Project overview](../README.md) · [Contributor checks](../CONTRIBUTING.md)
