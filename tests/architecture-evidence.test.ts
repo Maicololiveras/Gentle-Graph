@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {it,type TestContext} from "node:test";
+import {coChanged} from "../lib/gentle-graph/history.ts";
+import {guardDiff} from "../lib/gentle-graph/diff-guard.ts";
+import {graphGuide,graphImpact,graphRegisterPattern} from "../lib/gentle-graph/index.ts";
+import {formatGuide,formatImpact} from "../lib/gentle-graph/format.ts";
+import extension from "../extensions/gentle-graph.ts";
+
+function fixture(t:TestContext){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"graph-evidence-"));
+  t.after(()=>fs.rmSync(root,{force:true,recursive:true,maxRetries:6,retryDelay:100}));
+  const git=(...args:string[])=>execFileSync("git",args,{cwd:root,stdio:"pipe",windowsHide:true});
+  const write=(file:string,body:string)=>{
+    fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});
+    fs.writeFileSync(path.join(root,file),body);
+  };
+  git("init","-q");
+  git("config","user.email","test@example.invalid");
+  git("config","user.name","Test");
+  write(".gitignore",".gentle-graph/\n");
+  const commit=()=>{git("add",".");git("commit","-qm","fixture");};
+  commit();
+  return {root,git,write,commit};
+}
+
+it("updates history at HEAD and keeps temporal evidence separate from static callers",t=>{
+  const {root,write,commit}=fixture(t);
+  for(let i=1;i<=2;i++){
+    write("billing.ts","export function billing(){return "+i+"}");
+    write("docs/billing notes.md","revision "+i);
+    commit();
+    const start=performance.now();
+    const match=coChanged(root,"billing.ts");
+    t.diagnostic("history lookup "+(performance.now()-start).toFixed(2)+" ms");
+    assert.equal(match,i===1?undefined:"docs/billing notes.md (2 commits)");
+  }
+  const impact=graphImpact("billing",{projectRoot:root});
+  assert(!impact.affectedFiles.includes("docs/billing notes.md"));
+  assert.match(formatImpact(impact),/^CO-CHANGED: docs\/billing notes.md/m);
+  assert.match(formatGuide(graphGuide("billing",{projectRoot:root})),/^CO-CHANGED: docs\/billing notes.md/m);
+  assert.equal(coChanged(root,"billing.ts","other"),undefined);
+});
+
+it("shows one short registered example only for a creation intent in the requested package",t=>{
+  const {root,write}=fixture(t);
+  write("shop/billing.ts","export function billing(){}");
+  write("other/billing.ts","export function billing(){}");
+  graphRegisterPattern("billing","shop/billing.ts#billing","Use for billing",[],root);
+  const guide=(intent:string,scope:string)=>formatGuide(graphGuide(intent,{projectRoot:root,scope}));
+  assert.match(guide("add billing","shop"),/^EXAMPLE: shop\/billing.ts$/m);
+  assert.doesNotMatch(guide("inspect billing","shop"),/^EXAMPLE:/m);
+  assert.doesNotMatch(guide("add billing","other"),/^EXAMPLE:/m);
+});
+
+it("checks staged and unstaged C# references, relative imports and registered helpers",t=>{
+  const {root,write,commit,git}=fixture(t);
+  const project="Domain/Billing.Domain.csproj",view="WPF/Billing.Wpf.csproj";
+  write(project,"<Project/>");
+  write(view,"<Project/>");
+  write("Domain/model.ts","export function model(){}");
+  write("Infrastructure/db.ts","export function connect(){}");
+  write("Domain/money.ts","export function money(){}");
+  commit();
+  graphRegisterPattern("billing","Domain/money.ts#money","canonical",[],root);
+  write(project,'<Project><ProjectReference Include="../WPF/Billing.Wpf.csproj"/></Project>');
+  git("add",project);
+  write("Domain/model.ts",'import {connect} from "../Infrastructure/db";\nexport function money(){return connect()}');
+  const start=performance.now();
+  const report=guardDiff(root);
+  t.diagnostic("diff guard "+(performance.now()-start).toFixed(2)+" ms");
+  assert.match(report,/Boundary: Domain\/Billing.Domain.csproj -> WPF\/Billing.Wpf.csproj/);
+  assert.match(report,/Boundary: Domain\/model.ts -> Infrastructure\/db.ts/);
+  assert.match(report,/Possible duplicate:/);
+  assert.equal(report.split("\n").length,3);
+  git("restore","--staged",project);
+  git("restore",project,"Domain/model.ts");
+  fs.unlinkSync(path.join(root,"Domain/money.ts"));
+  assert.match(guardDiff(root),/^Stale pattern:/);
+});
+
+it("hides the diff guard declaration in the orchestrator's regular loadout",t=>{
+  const tools=new Map();
+  extension({on(){},registerTool(tool){tools.set(tool.name,tool);}} as any);
+  const guard=tools.get("graph_guard_diff");
+  for(const declared of [["graph_guard_diff"],["graph_guard_diff","codemode"]])
+    assert.deepEqual(guard.prepareLoadout({declared}),{hiddenDeclarations:["graph_guard_diff"]});
+});

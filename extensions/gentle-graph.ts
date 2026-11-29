@@ -150,6 +150,30 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 		},
 	});
 
+  pi.registerTool({
+    name:"graph_guard_diff",
+    label:"Gentle Graph diff guard",
+    description:"Check tracked changes for architectural boundary findings.",
+    parameters:Type.Object({projectRoot:Type.Optional(Type.String())}),
+    prepareLoadout(loadout){
+      const role=process.env.GENTLE_GRAPH_ACTOR_ROLE;
+      // The verify overlay selects the guard even when the host omits a role label.
+      if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && (!role || role==="verify" || role==="gentle-ai-verify"))
+        return graphLoadout("graph_guard_diff").prepareLoadout(loadout);
+      return {hiddenDeclarations:["graph_guard_diff"]};
+    },
+    async execute(id,params,_signal,_update,ctx){
+      const root=resolveRoot((params as {projectRoot?:string}).projectRoot,ctx?.cwd);
+      return timedQuery(id,"graph_guard_diff",root,ctx?.sessionManager?.getSessionId?.(),async()=>{
+        const start=performance.now();
+        const {guardDiff}=await import("../lib/gentle-graph/diff-guard.ts");
+        const text=guardDiff(root);
+        const workMs=performance.now()-start;
+        return {text,mode:"diff",partial:false,cacheHit:null,indexed:0,engineMs:workMs,bootMs:0,workMs};
+      });
+    }
+  });
+
 	pi.on("before_agent_start", (event) => {
 		const options=event.systemPromptOptions;
         appendSystemPromptOnce(options, options?.selectedTools?.includes("codemode") ? CODEMODE_HINT : GRAPH_PROMPT_HINT);

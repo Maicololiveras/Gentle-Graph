@@ -1,3 +1,4 @@
+import {coChanged} from "./history.ts";
 import {existingBackend,sqliteBackend} from "./sqlite-backend.ts";
 import path from "node:path";
 import fs from "node:fs";
@@ -175,6 +176,22 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const score = (s: CodeSymbol) => Number(s.exported) + 4 * tokens.filter(t => s.name.toLowerCase().includes(t)).length;
     const selected = candidates.sort((a,b) => score(b)-score(a)).slice(0,3);
     guide.subgraph = selected.flatMap(s => runSync(resolved,inspectSteps(s.id,{maxMatches:1},resolved,scope)));
+  }
+  guide.coChanged=coChanged(resolved,top[0]?.file,options.scope);
+  if (/\b(create|add|implement|introduce|crear|agregar|añadir|implementar)\b/i.test(intent)) {
+    const registered=guide.matchingPatterns.map(p=>p.entry.split("#")[0]);
+    const annotated=guide.recommendedModules.filter(m=>m.reuseNotes.length &&
+      words.some(word=>(m.file+" "+m.reuseNotes.join(" ")).toLowerCase().includes(word))).map(m=>m.file);
+    let shortest=Infinity;
+    for(const file of new Set([...registered,...annotated])){
+      if(!scope.paths.has(file) || isTestFile(file) || isFixturePath(file))continue;
+      if(options.scope && !file.startsWith(options.scope.replace(/\/$/,"")+"/"))continue;
+      const stat=fs.lstatSync(path.join(resolved,file),{throwIfNoEntry:false});
+      if(stat?.isFile() && stat.size>0 && stat.size<=8192 && stat.size<shortest){
+        shortest=stat.size;
+        guide.example=file;
+      }
+    }
   }
   return guide;
 }

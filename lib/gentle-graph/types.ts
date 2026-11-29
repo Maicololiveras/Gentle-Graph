@@ -101,6 +101,7 @@ export interface InspectResult {
 }
 
 export interface ImpactResult {
+  coChanged?: string;
   partial?: boolean;
   alternatives?: string[];
   dependencyTests?: string[];
@@ -125,6 +126,8 @@ export interface ModuleRecommendation {
 }
 
 export interface GuideRecommendation {
+  coChanged?: string;
+  example?: string;
   subgraph?: InspectResult[];
   architecture?: string;
   boundaries?: string[];
