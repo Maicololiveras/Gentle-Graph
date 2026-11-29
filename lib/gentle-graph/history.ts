@@ -25,7 +25,9 @@ export function coChanged(root:string, anchor:string|undefined, scope?:string){
     let entry=cache.get(root);
     if(entry?.head!==head){
       const commits:string[][]=[];
-      const rows=gitPathsSync(root,["-c","log.showRoot=false","log","-n","30","--format=/%H","--name-only","--no-renames","-z",head,"--","."]);
+      // At a repository root no pathspec is needed. Path-limited log forces
+      // Git to simplify history, even for a single bulk import with no parent.
+      const rows=gitPathsSync(root,["log","-n","30","--min-parents=1","--format=/%H","--name-only","--no-renames","-z",head,"--"]);
       if(!rows)return;
       let files:string[]|undefined;
       for(const row of rows){
