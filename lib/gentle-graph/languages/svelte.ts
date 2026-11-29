@@ -29,7 +29,6 @@ const styleBlock = /<style\b[^>]*>[\s\S]*?<\/style>/gi;
 // Capitalized tags are components; dotted names are namespaced components.
 // Lowercase HTML elements and `<svelte:head>` never match.
 const componentTag = /<([A-Z]\w*(?:\.\w+)*)\b/g;
-const snippetOpen = /\{#snippet\s+([\w$]+)/g;
 const renderTag = /\{@render\s+([\w$]+)/g;
 const namedSlot = /<slot\b[^>]*?\bname\s*=\s*["']([^"']+)["'][^>]*>/g;
 const defaultSlot = /<slot\b(?![^>]*?\bname\s*=)[^>]*>/g;
@@ -80,7 +79,6 @@ function readTags(template:string){
 // One group per rune family, first occurrence wins for the aggregate symbol.
 const runeFamilies = ["props", "state", "derived", "effect", "inspect", "bindable", "host"] as const;
 const runeCall = new RegExp("\\$(" + runeFamilies.join("|") + ")(?:\\.(\\w+))?\\s*\\(", "g");
-const propsDecl = /(?:let|const|var)\s+\{([^}]*)\}\s*(?::[^=]+)?=\s*\$props\s*\(/;
 const bindingDecl = new RegExp("(?:\\b(?:let|const|var)\\s+|,\\s*)(\\w+)\\s*(?::[^=]+)?=\\s*\\$(" + runeFamilies.join("|") + ")", "g");
 
 export function componentName(file: string): string {
@@ -165,7 +163,7 @@ export const svelte: LanguageAdapter = {
     }
     const calls=[...edges];
     addRenders(template,calls);
-    addSnippets(template,calls,file,result.symbols);
+    addSnippets(template,file,result.symbols);
     addSlots(template,name,add);
     const namespace = routeNamespace(file);
     result.namespace = namespace;
@@ -184,7 +182,7 @@ function addRenders(template: string, calls: string[]) {
   for (const match of template.matchAll(renderTag)) if (!calls.includes(match[1])) calls.push(match[1]);
 }
 
-function addSnippets(template: string, calls: string[], file: string, symbols: CodeSymbol[]) {
+function addSnippets(template: string, file: string, symbols: CodeSymbol[]) {
   const stack:{name:string;start:number;line:number;calls:Set<string>}[]=[];
   const tokens=/\{#snippet\s+([\w$]+)[^}]*\}|\{\/snippet\}|([\w$]+)\s*\(/g;
   let offset=0,line=1;
