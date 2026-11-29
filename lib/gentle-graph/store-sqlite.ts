@@ -21,6 +21,7 @@ function retry<T>(work:()=>T):T {
   }
 }
 class Store {
+  idle?:NodeJS.Timeout;
   statements=new Map<string,StatementSync>();
   readonly db:DatabaseSync;
   constructor(db:DatabaseSync){this.db=db;}
@@ -88,7 +89,7 @@ function version(s:Store){return Number(s.sql("PRAGMA user_version").get().user_
 function supported(n:number){if(n>SCHEMA_VERSION)throw new Error("Unsupported future Gentle Graph SQLite schema "+n);}
 function open(root:string,canCreate=false){
   const cached=sessions.get(root);
-  if(cached)return cached;
+  if(cached){cached.idle?.refresh();sessions.delete(root);sessions.set(root,cached);return cached;}
   if(!canCreate && !fs.existsSync(path.join(root,".gentle-graph","index.sqlite")))throw new Error("SQLite index does not exist");
   const {DatabaseSync}=require("node:sqlite") as typeof import("node:sqlite");
   const s=new Store(new DatabaseSync(path.join(root,".gentle-graph","index.sqlite")));
@@ -115,11 +116,14 @@ function open(root:string,canCreate=false){
       }
       s.db.exec("PRAGMA user_version=2");
     });
-    sessions.set(root,s);return s;
+    if(sessions.size>=3)closeSql(sessions.keys().next().value);
+    sessions.set(root,s);
+    s.idle=setTimeout(()=>{if(sessions.get(root)===s)closeSql(root);},60000).unref();
+    return s;
   }catch(error){s.db.close();throw error;}
 }
 export function closeSql(root?:string){
-  for(const [key,s] of sessions)if(!root||root===key){s.db.close();sessions.delete(key);}
+  for(const [key,s] of sessions)if(!root||root===key){clearTimeout(s.idle);s.db.close();sessions.delete(key);}
 }
 export function sqlVersion(root:string){return Number(open(root).sql("PRAGMA data_version").get().data_version);}
 function readFile(s:Store,file:string):FileNode|undefined{
@@ -164,6 +168,7 @@ function lazyFile(s:Store,index:GraphIndex,file:string,mtime:number){
   timestamps.get(index).set(file,mtime);
   const assign=(value:FileNode)=>Object.defineProperty(files,file,{value,enumerable:true,configurable:true,writable:true});
   Object.defineProperty(files,file,{enumerable:true,configurable:true,set:assign,get(){
+    const s=open(index.projectRoot);
     const nested=s.db.isTransaction;
     if(!nested)s.db.exec("BEGIN");
     try{const value=readFile(s,file);if(!nested)s.db.exec("COMMIT");if(value)assign(value);else delete files[file];return value;}

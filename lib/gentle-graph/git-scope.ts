@@ -47,7 +47,19 @@ export class GitScopeError extends Error {
   }
 }
 
-const layouts = new Map<string,GitLayout>();
+class SessionCache<K,V> extends Map<K,V>{
+  override get(key:K){
+    const value=super.get(key);
+    if(value!==undefined){super.delete(key);super.set(key,value);}
+    return value;
+  }
+  override set(key:K,value:V){
+    super.delete(key);
+    if(this.size>=64)this.delete(this.keys().next().value);
+    return super.set(key,value);
+  }
+}
+const layouts = new SessionCache<string,GitLayout>();
 function gitFailure(root:string, args:string[], failure:GitFailure):null|string {
   if(args[0]==="grep" && (failure.status===1 || failure.code===1))return "";
   if(failure.code==="ENOENT"){
@@ -128,6 +140,12 @@ export function gitInventory(root:string):Inventory|null {
 
 export function gitWorkspaceInventory(root: string): Inventory | null {
   const layout = rootLayout(root);
+  // Git's native decoder streams large Linux indexes without allocating one
+  // Buffer slice and checking one entry header per tracked path in JS.
+  if(process.platform==="linux" && layout && (fs.statSync(path.join(layout.dir,"index"),{throwIfNoEntry:false})?.size??0)>1_000_000){
+    const tracked=gitPathsSync(root,["ls-files","--cached","--deduplicate","-z","--","."]);
+    if(tracked)return inventoryFromStatus(root,tracked);
+  }
   const before = layout && process.platform === "linux" ? fs.statSync(path.join(layout.dir,"index"),{bigint:true,throwIfNoEntry:false}) : undefined;
   const indexSecond=before ? Number(before.mtimeNs/1000000000n) : Infinity;
   let timestampTies=0;
@@ -152,6 +170,9 @@ export function gitWorkspaceInventory(root: string): Inventory | null {
       return {files: untracked.length ? tracked.concat(untracked) : tracked, untracked, dirty: [...new Set([...staged,...remaining,...untracked])].filter(isIndexableFile)};
     }
   }
+  return inventoryFromStatus(root,tracked);
+}
+function inventoryFromStatus(root:string,tracked:string[]):Inventory|null{
   // In large clean checkouts Git can collapse untracked directories. Only
   // enumerate their contents when status actually reports such a directory.
   let rows = gitPathsSync(root, ["status","--porcelain=v1","-z","--no-renames","--untracked-files=normal","--","."]);
@@ -243,7 +264,7 @@ export interface GitSnapshot {
   markers:string[];
   stamp:string;
 }
-const snapshots=new Map<string,GitSnapshot>();
+const snapshots=new SessionCache<string,GitSnapshot>();
 export function adoptGitSnapshot(state:GitSnapshot){snapshots.set(state.root,state);}
 export function forgetGitRoot(root:string){snapshots.delete(root);layouts.delete(root);}
 export function clearGitSession(){snapshots.clear();layouts.clear();}
@@ -289,7 +310,7 @@ async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],u
     const stamp=await metadata(markers);
     const key=createHash("sha256").update(oid).update(JSON.stringify(changed)).update(stamp).digest("hex");
     const inventory={files:[...files,...untracked],untracked};
-    const state:GitSnapshot={root,key,dirty:changed.filter(isIndexableFile),inventory,greps:new Map(),results:new Map(),checkedAt:Date.now(),markers,stamp};
+    const state:GitSnapshot={root,key,dirty:changed.filter(isIndexableFile),inventory,greps:new SessionCache(),results:new SessionCache(),checkedAt:Date.now(),markers,stamp};
     layouts.set(root,layout);
     return [state,inventory];
   }
@@ -452,7 +473,7 @@ export async function gitSnapshot(projectRoot:string,query?:string):Promise<GitS
     old.checkedAt=Date.now();
     return old;
   }
-  const snapshot:GitSnapshot={root,key,dirty,untracked,markers,stamp,checkedAt:Date.now(),greps:new Map(),results:new Map()};
+  const snapshot:GitSnapshot={root,key,dirty,untracked,markers,stamp,checkedAt:Date.now(),greps:new SessionCache(),results:new SessionCache()};
   snapshots.set(root,snapshot);
   return snapshot;
 }

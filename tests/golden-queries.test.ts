@@ -71,10 +71,13 @@ for(const [ext,entry,helper,testFile] of samples){
       const files=guide.recommendedModules.slice(0,3).map(m=>m.file);
       const result=formatGuide(guide);
       assert.equal(files.length,3,result);
-      assert.deepEqual(new Set(files),new Set(["shop/ticket."+ext,"shop/price."+ext,"shop/"+testFile]));
+      const expected=["shop/price."+ext,"shop/ticket."+ext,"shop/"+testFile];
+      if(ext==="svelte")[expected[1],expected[2]]=[expected[2],expected[1]];
+      assert.deepEqual(files,expected);
       const price=guide.recommendedModules.find(m=>m.file==="shop/price."+ext);
-      assert.match(price.coordinate,/Price L\d+-\d+/);
-      assert.match(price.caller,/^shop\/.*:\d+$/);
+      const line=["cs","go","svelte"].includes(ext)?2:1;
+      assert.equal(price.coordinate,(ext==="cs"?"Billing.":"")+"Price L"+line+"-"+(ext==="py"?2:line));
+      assert.equal(price.caller,"shop/"+testFile+":"+(ext==="py"?2:line));
       assert.equal(price.associatedTest,"shop/"+testFile);
       assert(result.length<400,result);
     });
@@ -104,4 +107,14 @@ it("resolves the local JS, Go and Cargo packages from static manifests",t=>{
     ["crates/cart/src/lib.rs","billing_core::charge","crates/billing/src/lib.rs"],
     ["crates/cart/src/lib.rs","extra::absent",null]
   ])assert.equal(resolveImport(file,spec,paths,root),expected,spec);
+});
+
+it("evicts the least recently used idle worker across four worktrees",async t=>{
+  const roots=Array.from({length:4},(_,i)=>fixture(t,{["module"+i+".ts"]:"export function unique(){}"}));
+  const ask=(root:string)=>sessionQueryDetails({kind:"guide",term:"unique",root});
+  for(const root of roots)assert((await ask(root)).bootMs>0);
+  assert.equal((await ask(roots[1])).bootMs,0);
+  assert((await ask(roots[0])).bootMs>0);
+  await closeQuerySessions();
+  for(const root of roots)fs.rmSync(root,{recursive:true,force:true});
 });

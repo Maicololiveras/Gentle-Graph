@@ -29,6 +29,7 @@ jobs:
           pnpm test
           test "$(cat "$DISCOVERY_MARKER")" = 1
       - run: node --test tests/bench-abc.test.mjs
+      - run: node scripts/bench-monorepo.mjs
   jit:
     strategy:
       fail-fast: false
