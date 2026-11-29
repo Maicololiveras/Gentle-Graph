@@ -10,8 +10,13 @@ type Profile = {stamp:string; configs:string[]; rules:Rule[]};
 export function currentAliasStamp(root:string){return roots.get(root)?.stamp??"[]";}
 export function isAliasConfig(file:string) { return configs.includes(posix.basename(file)); }
 export function profileData(root:string) {
-  try { return JSON.parse(fs.readFileSync(path.join(root,".gentle-graph/profile.json"),"utf8")); }
-  catch { return {}; }
+  try {
+    const file=path.join(root,".gentle-graph/profile.json");
+    const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+    if(!stat?.isFile() || stat.size>1024*1024)return {};
+    const data=JSON.parse(fs.readFileSync(file,"utf8"));
+    return data && typeof data==="object" && !Array.isArray(data)?data:{};
+  } catch { return {}; }
 }
 function rulesFor(file:string, content:string):Rule[] {
   const dir=posix.dirname(file);
@@ -61,7 +66,9 @@ export function refreshAliases(root:string, inventory?:string[]) {
   const stamp=JSON.stringify(manifests);
   if(old?.stamp===stamp){old.configs=files;return stamp;}
   const saved=profileData(root);
-  const rules:Rule[]=saved.aliases?.stamp===stamp && Array.isArray(saved.aliases.rules)?saved.aliases.rules:readRules(root,manifests);
+  const validRule=(r:Rule)=>r && typeof r.owner==="string" && typeof r.pattern==="string" &&
+    ["js","go","rust"].includes(r.language) && Array.isArray(r.targets) && r.targets.every(t=>typeof t==="string");
+  const rules:Rule[]=saved.aliases?.stamp===stamp && Array.isArray(saved.aliases.rules) && saved.aliases.rules.every(validRule)?saved.aliases.rules:readRules(root,manifests);
   function readRules(root:string,entries:typeof manifests){
     const members=new Set<string>();
     const cargo=entries.filter(e=>e.configPath.endsWith("Cargo.toml"));

@@ -1,3 +1,4 @@
+import {existingBackend} from "./sqlite-backend.ts";
 // Git projects candidate paths in one pass. Only actual import declarations in reachable
 // modules become file edges, and only bound operations require a full symbol parse.
 import fs from "node:fs";
@@ -108,14 +109,18 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
     file=rows[i].slice(sep+1);
   }
   if(rows===null){
-    for(const node of Object.values(scope.index.files)){
-      for(const spec of node.imports){
-        const dependency=resolveImport(node.path,spec,scope.paths,root);
-        if(!dependency)continue;
-        let files=candidates.get(dependency);
-        if(!files)candidates.set(dependency,files=new Set());
-        files.add(node.path);
-      }
+    const db=existingBackend();
+    function* imports():Generator<[string,string]>{
+      if(db?.isSqlIndex(scope.index)){yield* db.sqlImportEntries(scope.index);return;}
+      for(const node of Object.values(scope.index.files))
+        for(const spec of node.imports)yield [node.path,spec];
+    }
+    for(const [file,spec] of imports()){
+      const dependency=resolveImport(file,spec,scope.paths,root);
+      if(!dependency)continue;
+      let files=candidates.get(dependency);
+      if(!files)candidates.set(dependency,files=new Set());
+      files.add(file);
     }
   }
   const origins=new Set(roots.map(s=>s.file));

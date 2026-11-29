@@ -109,7 +109,16 @@ function eligible(file: string): boolean {
 
 const isContract = (file: string) => /(?:^|\/)contracts\/.*\.(?:md|txt|ya?ml|json)$/i.test(file);
 
-export function listWorkspaceFiles(root: string, tracked = gitInventory(root)) {
+type Inventory=NonNullable<ReturnType<typeof gitInventory>>;
+const inventories=new WeakMap<Inventory,ReturnType<typeof classifyFiles>>();
+export function listWorkspaceFiles(root:string,tracked=gitInventory(root)){
+  const cached=tracked && inventories.get(tracked);
+  if(cached)return cached;
+  const result=classifyFiles(root,tracked);
+  if(tracked)inventories.set(tracked,result);
+  return result;
+}
+function classifyFiles(root:string,tracked:Inventory|null){
   const knownFiles = tracked?.files ?? [];
   if (!tracked) walkSourceFiles(root, root, knownFiles);
   const files: string[] = [], manifests: string[] = [], contracts: string[] = [], tests: string[] = [];
@@ -288,7 +297,12 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
     const time=existingBackend()?.storedMtime(index,file);
     return time===undefined || !scope.paths.has(file) || fs.statSync(path.join(root,file),{throwIfNoEntry:false})?.mtimeMs!==time;
   });
-  const files = [...indexed, ...(scope.mode === "jit" ? [...scope.dirty, ...patterns] : knownFiles)];
+  const db=existingBackend();
+  const sources=scope.mode==="jit"?[...scope.dirty,...patterns]:db?.isSqlIndex(index)?knownFiles.filter(file=>{
+    const mtime=db.storedMtime(index,file);
+    return mtime===undefined || mtime!==fs.lstatSync(path.join(root,file),{throwIfNoEntry:false})?.mtimeMs;
+  }):knownFiles;
+  const files = [...indexed,...sources];
   const { stats } = indexSpecificFiles(root, files, { paths: scope.paths, preview: scope.mode === "jit", fullParseFiles: patterns });
   stats.stalePatterns = reconcilePatternsWithIndex(root, index, guide);
   scopes.set(index, { scope, discoveredAt, folders, time: performance.now(), stalePatterns: stats.stalePatterns });

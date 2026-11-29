@@ -5,7 +5,7 @@ import { queryLookup,loadArchGuide,symbolNames } from "./store.ts";
 import { isTestFile } from "./languages/registry.ts";
 import { indexSpecificFiles,syncGraphIndex,syncSymbolIndex,cachedScope } from "./indexer.ts";
 import fs from "node:fs";
-import {bindingMatches,searchFrontier,runSync,type QuerySteps} from "./query-shared.ts";
+import {componentMatches,bindingMatches,searchFrontier,runSync,type QuerySteps} from "./query-shared.ts";
 import type {CodeSymbol,ImpactResult,SymbolRef} from "./types.ts";
 /**
  * @gentle-domain graph
@@ -85,6 +85,7 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
   }
   function inScope(source:CodeSymbol,caller:CodeSymbol){
     if(source.file===caller.file)return true;
+    if(!componentMatches(index,scope.paths,caller,source))return false;
     switch(visibility(source)){
       case "file":return false;
       case "package":return caller.file.endsWith(".go") && path.posix.dirname(source.file)===path.posix.dirname(caller.file) && goPackage(source.file)===goPackage(caller.file);

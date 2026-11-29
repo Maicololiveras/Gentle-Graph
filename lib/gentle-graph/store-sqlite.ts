@@ -270,11 +270,12 @@ export function sqlQueryLookup(index:GraphIndex, resolve:(from:string,spec:strin
   if(!timestamps.has(index))return;
   const s=open(index.projectRoot);
   const changed=overlays.get(index)??new Set<string>();
+  const node=(file:string)=>changed.has(file)?index.files[file]:readFile(s,file);
   function selected(rows:Iterable<Record<string,unknown>>,predicate:(sym:CodeSymbol)=>boolean){
     const files=new Set<string>();
     for(const row of rows)files.add(String(row.file_path));
     for(const file of changed)files.add(file);
-    return [...files].flatMap(file=>(changed.has(file)?index.files[file]:readFile(s,file))?.symbols.filter(predicate)??[]);
+    return [...files].flatMap(file=>node(file)?.symbols.filter(predicate)??[]);
   }
   const short=(name:string)=>name.split(/::|\./).at(-1);
   function byName(name:string){
@@ -287,7 +288,7 @@ export function sqlQueryLookup(index:GraphIndex, resolve:(from:string,spec:strin
   }
   return {
     symbolByName:{get:byName,has:(name:string)=>byName(name).length>0},
-    symbolById:{get:(id:string)=>id.includes("#")?index.files[id.split("#")[0]]?.symbols.findLast(sym=>sym.id===id):undefined},
+    symbolById:{get:(id:string)=>id.includes("#")?node(id.split("#")[0])?.symbols.findLast(sym=>sym.id===id):undefined},
     callersByName:{get:(term:string)=>edge("call",term)},
     implementationsByContract:{get:(term:string)=>edge("implements",term)},
     importers:{get:(target:string)=>{
@@ -303,3 +304,13 @@ export function sqlQueryLookup(index:GraphIndex, resolve:(from:string,spec:strin
       sym=>sym.id.toLowerCase().includes(term)).slice(0,limit)
   };
 }
+
+export function* sqlImportEntries(index:GraphIndex):Generator<[string,string]>{
+  const changed=overlays.get(index)??new Set<string>();
+  for(const row of open(index.projectRoot).sql("SELECT from_file,to_name FROM edges WHERE kind='import'").iterate()){
+    const file=String(row.from_file);
+    if(!changed.has(file))yield [file,String(row.to_name)];
+  }
+  for(const file of changed)for(const spec of index.files[file]?.imports??[])yield [file,spec];
+}
+export function isSqlIndex(index:GraphIndex){return timestamps.has(index);}

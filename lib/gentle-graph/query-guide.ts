@@ -1,4 +1,4 @@
-import {sqliteBackend} from "./sqlite-backend.ts";
+import {existingBackend,sqliteBackend} from "./sqlite-backend.ts";
 import path from "node:path";
 import fs from "node:fs";
 import { detectArchitecture,type ArchitectureCache } from "./arch-detector.ts";
@@ -20,11 +20,14 @@ export function graphGuide(
   const resolved = path.resolve(options.projectRoot ?? process.cwd());
   return guideFromScope(intent,options,resolved,syncGraphIndex(resolved,{scope:options.scope,guidePreview:!options.includeSnippets}));
 }
+const normalizedInventories=new WeakMap<string[],string[]>();
 function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>){
     const tokens = words.includes("configuration") ? [...words, "config"] : words;
     const ranked: { file: string; score: number }[] = [];
-    for (const file of files) {
-      const name = file.toLowerCase();
+    let names=normalizedInventories.get(files);
+    if(!names){names=files.map(file=>file.toLowerCase());normalizedInventories.set(files,names);}
+    for (let i=0;i<files.length;i++) {
+      const file=files[i],name=names[i];
       let score = Number(matches.has(file))*4 + Number(referenced.size > 0 && referenced.has(file)) + Number(dirty.size > 0 && dirty.has(file));
       for (const token of tokens) if (name.includes(token)) score += 4;
       if (!score || (ranked.length === 15 && score <= ranked[14].score)) continue;
@@ -51,7 +54,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   const words = tokenizeIntent(intent);
   const allRules = loadArchGuide(resolved);
   const rules=options.scope?{...allRules,patterns:allRules.patterns.filter(p=>scope.paths.has(p.entry.split("#")[0])||p.files.some(f=>scope.paths.has(f)))}:allRules;
-  if (scope.mode === "jit") {
+  if (scope.mode === "jit" || existingBackend()?.isSqlIndex(index)) {
     const referenced=new Set(rules.patterns.flatMap(p=>[p.entry.split("#")[0],...p.files]));
     const hits=searchIndexedFiles(resolved,intent);
     sqlGuide=hits!==undefined;

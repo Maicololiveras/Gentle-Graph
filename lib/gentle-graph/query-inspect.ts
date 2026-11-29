@@ -3,7 +3,7 @@ import path from "node:path";
 import { queryLookup,loadArchGuide,symbolNames } from "./store.ts";
 import { isTestFile,resolveImport } from "./languages/registry.ts";
 import { indexSpecificFiles,syncGraphIndex,syncSymbolIndex,cachedScope } from "./indexer.ts";
-import {bindingMatches,readBoundedSnippet,searchFrontier,runSync,type QuerySteps} from "./query-shared.ts";
+import {componentMatches,bindingMatches,readBoundedSnippet,searchFrontier,runSync,type QuerySteps} from "./query-shared.ts";
 import type {CodeSymbol,InspectResult,SymbolRef} from "./types.ts";
 /**
  * @gentle-domain graph
@@ -118,7 +118,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
       const nextTargets = new Set<string>();
       const found: CodeSymbol[] = [];
       for (const candidate of [...callerTargets].flatMap(name => callersByName.get(name) ?? [])) {
-        if (seenCallers.has(candidate.id)) continue;
+        if (seenCallers.has(candidate.id) || !previous.some(t=>componentMatches(index,scope.paths,candidate,t))) continue;
         if (candidate.file.endsWith(".xaml") && !previous.some(t => candidate.calls.some(name => symbolNames(t.name).includes(name)) && bindingMatches(index, candidate, t))) continue;
         if (candidate.qualifiedCalls && isTestFile(candidate.file) &&
             !candidate.qualifiedCalls.some(ref => callerTargets.has(ref) && byName.get(ref)?.length === 1)) continue;

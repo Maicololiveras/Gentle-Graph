@@ -1,3 +1,4 @@
+import {resolveImport} from "./languages/registry.ts";
 import {aliasProjection} from "./path-aliases.ts";
 import {moduleProjection,ModuleReadBatch,readModuleBatch,readModuleBatchSync} from "./impact-modules.ts";
 import {projectionArgs,projectionPattern} from "./git-projection.ts";
@@ -7,6 +8,12 @@ import type { GraphIndex, CodeSymbol } from "./types.ts";
 import {queryLookup,symbolNames} from "./store.ts";
 import {gitGrepFiles,gitGrepFilesSync,requireGitPaths,gitPathsSync,type GitSnapshot} from "./git-scope.ts";
 import {indexSpecificFiles,syncGraphIndex} from "./indexer.ts";
+export function componentMatches(index:GraphIndex,paths:Set<string>,caller:CodeSymbol,target:CodeSymbol){
+  if(!caller.file.endsWith(".svelte") || !target.file.endsWith(".svelte") || caller.file===target.file)return true;
+  const name=path.posix.basename(target.file);
+  const imports=index.files[caller.file]?.imports.filter(spec=>path.posix.basename(spec)===name)??[];
+  return !imports.length || imports.some(spec=>resolveImport(caller.file,spec,paths,index.projectRoot)===target.file);
+}
 export function bindingMatches(index: GraphIndex, view: CodeSymbol, target: CodeSymbol) {
   if (!view.file.endsWith(".xaml") || target.kind !== "property") return true;
   const owners = queryLookup(index).symbolByName.get(target.name)?.filter(s => s.kind === "property") ?? [];

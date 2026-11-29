@@ -51,6 +51,8 @@ it("reads literal Svelte aliases safely and refreshes after a config edit in a l
   for(const spec of ["$unknown/Card","$components/Missing.svelte","$app/state","$env/static/private","$service-worker"])
     assert.equal(resolveImport("ui/Page.svelte",spec,scope.paths,root),null);
   assert(graphInspect("second/Card.svelte#Card",{projectRoot:root})[0].callers.some(c=>c.file==="ui/Page.svelte"));
+  assert(!graphInspect("first/Card.svelte#Card",{projectRoot:root})[0].callers.some(c=>c.file==="ui/Page.svelte"));
+  assert(!graphImpact("first/Card.svelte",{projectRoot:root}).affectedFiles.includes("ui/Page.svelte"));
   assert(graphImpact("second/Card.svelte",{projectRoot:root}).affectedFiles.includes("ui/Page.svelte"));
 });
 
