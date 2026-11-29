@@ -2,7 +2,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import {rootLayout,verifiedCleanIndex,verifiedRacyFolders,type GitLayout} from "./clean-index.ts";
+import {rootLayout,onlyTrackedEntries,trackedGuideChanges,verifiedCleanIndex,verifiedRacyFolders,type GitLayout} from "./clean-index.ts";
 import {projectionArgs,projectionPattern} from "./git-projection.ts";
 import { promisify } from "node:util";
 import {readTrackedIndexPaths} from "./git-index-paths.ts";
@@ -376,10 +376,27 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
         return snapshotFromChanges(root,layout,tracked,untracked,staged,changed);
       };
       if(!inspectTerm && !impact){
-        // On NTFS status can serialize a full content refresh for a new
-        // checkout. The index, worktree and untracked deltas are independent.
-        const snapshot=await inventorySnapshot();
-        if(snapshot)return snapshot;
+        if(tracked.length<=5000){
+          // Staged changes compare the index with HEAD. They need no directory
+          // listing, so start that Git process while checking untracked names.
+          const [worktree,staged]=await Promise.all([
+            onlyTrackedEntries(root,tracked).then(clean=>clean?trackedGuideChanges(root,layout,isIndexableFile):undefined),
+            requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."])
+          ]);
+          if(worktree && staged){
+            const prepared=await snapshotFromChanges(root,layout,worktree.files,[],staged,worktree.changed);
+            if(prepared)return prepared;
+          }
+        }
+        // One Git process owns status semantics (including attributes, staged
+        // changes and ignored files). Avoid competing with it for NTFS reads.
+        const rows=await requireGitPaths(root,["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."]);
+        if(rows){
+          const untracked:string[]=[], modified:string[]=[];
+          for(const row of rows)(row.startsWith("?? ")?untracked:modified).push(row.slice(3));
+          const prepared=await snapshotFromChanges(root,layout,tracked,untracked,[],modified);
+          if(prepared)return prepared;
+        }
       }
       // A single unqualified lowercase-initial name is the first literal of
       // inspect. Overlap its read-only search with status on large worktrees.

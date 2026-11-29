@@ -151,22 +151,25 @@ export async function trackedGuideChanges(root:string,layout:GitLayout,source:(f
   const changed:string[]=[];
   let next=0;
   const second=1000000000n;
+  const prefix=root+path.sep;
   async function scan(){
     while(next<files!.length){
       const i=next++,file=files![i],offset=offsets[i];
-      const abs=path.join(root,file);
+      const abs=prefix+file;
       try{
-        const stat=await fs.promises.lstat(abs,{bigint:true});
+        const stat=await new Promise<fs.BigIntStats>((resolve,reject)=>fs.lstat(abs,{bigint:true},(e,v)=>e?reject(e):resolve(v)));
         const mtime=BigInt(data.readUInt32BE(offset+8));
         const ns=data.readUInt32BE(offset+12);
         const mode=data.readUInt32BE(offset+24);
         if(stat.isFile() && (mode&0o170000)===0o100000 && stat.size===BigInt(data.readUInt32BE(offset+36))){
           const birth=BigInt(data.readUInt32BE(offset));
           if(stat.birthtimeNs/second===birth && stat.mtimeNs/second===mtime &&
-              (!ns || stat.mtimeNs%second===BigInt(ns)) && mtime<before!.mtimeNs/second &&
+              (!ns || stat.mtimeNs%second===BigInt(ns)) &&
+              (mtime<before!.mtimeNs/second || (ns!==0 && data.readUInt32BE(offset+4)!==0 &&
+               stat.birthtimeNs===birth*second+BigInt(data.readUInt32BE(offset+4)) && stat.mtimeNs<before!.mtimeNs)) &&
               stat.ctimeNs<before!.mtimeNs)continue;
           if(source(file) && stat.size<=256n*1024n){
-            const bytes=await fs.promises.readFile(abs);
+            const bytes=await new Promise<Buffer>((resolve,reject)=>fs.readFile(abs,(e,v)=>e?reject(e):resolve(v)));
             const digest=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest();
             if(digest.equals(data.subarray(offset+40,offset+60)))continue;
           }
