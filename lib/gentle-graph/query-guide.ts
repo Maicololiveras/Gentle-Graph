@@ -25,8 +25,17 @@ const normalizedInventories=new WeakMap<string[],string[]>();
 function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>){
     const tokens = words.includes("configuration") ? [...words, "config"] : words;
     const ranked: { file: string; score: number }[] = [];
+    const pathOnly = !matches.size && !referenced.size && !dirty.size;
     let names=normalizedInventories.get(files);
     if(!names){names=files.map(file=>file.toLowerCase());normalizedInventories.set(files,names);}
+    // Every hit has the same score in this case. The general loop would
+    // walk the rest of a large inventory even after its stable top 15 is full.
+    if(pathOnly && tokens.length===1){
+      for(let i=0;i<files.length && ranked.length<15;i++){
+        if(names[i].includes(tokens[0]))ranked.push({file:files[i],score:4});
+      }
+      return ranked;
+    }
     for (let i=0;i<files.length;i++) {
       const file=files[i],name=names[i];
       let score = Number(matches.has(file))*4 + Number(referenced.size > 0 && referenced.has(file)) + Number(dirty.size > 0 && dirty.has(file));

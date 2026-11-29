@@ -2,6 +2,7 @@
 // all-pairs graph (a bulk rename would otherwise grow quadratically).
 import fs from "node:fs";
 import path from "node:path";
+import {inflateSync} from "node:zlib";
 import {rootLayout} from "./clean-index.ts";
 import {gitPathsSync} from "./git-scope.ts";
 
@@ -17,6 +18,23 @@ function currentHead(root:string){
   catch{return gitPathsSync(root,["rev-parse","--verify","HEAD"])?.[0]?.trim();}
 }
 
+// A shallow boundary or an initial commit has zero parent diffs. Answer that
+// case without launching Git (common in CI and newly imported monorepos).
+function hasNoParentDiff(root:string,head:string){
+  const layout=rootLayout(root);
+  if(!layout || !/^[a-f0-9]{40,64}$/.test(head))return false;
+  try{
+    const shallow=path.join(layout.common,"shallow");
+    if(fs.existsSync(shallow) && fs.readFileSync(shallow,"utf8").split(/\r?\n/).includes(head))return true;
+    if(process.env.GIT_REPLACE_REF_BASE || fs.existsSync(path.join(layout.common,"refs","replace"))
+        || fs.existsSync(path.join(layout.common,"info","grafts")) || fs.existsSync(path.join(layout.common,"packed-refs")))return false;
+    const object=path.join(layout.common,"objects",head.slice(0,2),head.slice(2));
+    if((fs.statSync(object,{throwIfNoEntry:false})?.size??Infinity)>8192)return false;
+    const header=inflateSync(fs.readFileSync(object),{maxOutputLength:32768}).toString("utf8").split("\n\n",1)[0];
+    return /^commit \d+\0tree [0-9a-f]+\nauthor /.test(header);
+  }catch{return false;}
+}
+
 export function coChanged(root:string, anchor:string|undefined, scope?:string){
   if(!anchor)return;
   try {
@@ -27,7 +45,7 @@ export function coChanged(root:string, anchor:string|undefined, scope?:string){
       const commits:string[][]=[];
       // At a repository root no pathspec is needed. Path-limited log forces
       // Git to simplify history, even for a single bulk import with no parent.
-      const rows=gitPathsSync(root,["log","-n","30","--min-parents=1","--format=/%H","--name-only","--no-renames","-z",head,"--"]);
+      const rows=hasNoParentDiff(root,head)?[]:gitPathsSync(root,["log","-n","30","--min-parents=1","--format=/%H","--name-only","--no-renames","-z",head,"--"]);
       if(!rows)return;
       let files:string[]|undefined;
       for(const row of rows){

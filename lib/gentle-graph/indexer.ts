@@ -300,7 +300,7 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
     return mtime===undefined || mtime!==fs.lstatSync(path.join(root,file),{throwIfNoEntry:false})?.mtimeMs;
   }):knownFiles;
   const files = [...indexed,...sources];
-  const { stats } = indexSpecificFiles(root, files, { paths: scope.paths, preview: scope.mode === "jit", fullParseFiles: patterns });
+  const { stats } = indexSpecificFiles(root, files, { index, paths: scope.paths, preview: scope.mode === "jit", fullParseFiles: patterns });
   stats.stalePatterns = reconcilePatternsWithIndex(root, index, guide);
   scopes.set(index, { scope, discoveredAt, folders, time: performance.now(), stalePatterns: stats.stalePatterns });
   return { index, ...scope, stats };
