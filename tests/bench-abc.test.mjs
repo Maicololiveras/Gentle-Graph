@@ -152,3 +152,47 @@ test("Windows job releases an orphan that holds a CodeGraph worktree open",{skip
     fs.rmSync(arm,{recursive:true});
   } finally {await job.close();}
 });
+
+test("a delayed direct MCP declaration counts in B and successful same-session calls corroborate it",async()=>{
+  const {checkTools,waitForLoadout}=await import("../scripts/bench-shell/abc-loadout.mjs");
+  const tool="mcp__codegraph__codegraph_explore";
+  const initial={active:["read"],registered:["gentle_shell",tool],model:"openai-codex/gpt-6.2-sol",thinking:"high"};
+  let polls=0;
+  const ready=await waitForLoadout(()=>++polls===1?initial:{...initial,active:["read",tool]},"B",{interval:1,timeout:3000});
+  assert(checkTools(ready,"B"));
+  const timeout=await waitForLoadout(()=>initial,"B",{timeout:0});
+  assert(!checkTools(timeout,"B"));
+  assert(!checkTools(timeout,"B",[{tool,success:false}]));
+  assert(checkTools(timeout,"B",[{tool,success:true}]));
+  assert(!checkTools({...timeout,thinking:"low"},"B",[{tool,success:true}]));
+  assert(!checkTools(ready,"A"));
+});
+
+test("profile contracts keep default assets identical and select a separate multilayer acceptance suite",async()=>{
+  const {createHash}=await import("node:crypto");
+  const {profileArgs}=await import("../scripts/bench-shell/abc.mjs");
+  const original=profileArgs(["shell"]),multi=profileArgs(["--profile","multilayer","shell","--cleanup-check"]);
+  assert.deepEqual(profileArgs(["shell","--profile","default"]),original);
+  const digest=file=>createHash("sha256").update(fs.readFileSync(file,"utf8").replaceAll("\r\n","\n")).digest("hex");
+  assert.equal(digest(original.taskFile),"7a41dd9fa69493dd602ef1d0ce2089e779e8e13eaed67a4c04d299fe8e58b5e3");
+  assert.equal(digest(original.verifier),"171e9b467c4d37cd27fad6c5ff06122866abe54dcd555231960d3a2938d9ab45");
+  assert.equal(multi.profile,"multilayer");assert.deepEqual(multi.args,["shell","--cleanup-check"]);
+  assert.notEqual(multi.verifier,original.verifier);
+  assert.match(fs.readFileSync(multi.taskFile,"utf8"),/get_subscription_usage_summary/);
+  assert.match(fs.readFileSync(multi.verifier,"utf8"),/get_subscription_usage_summary/);
+  assert.throws(()=>profileArgs(["--profile","typo"]));
+});
+
+test("archives rotated C telemetry and reconciles direct, nested and missing calls",async t=>{
+  const {collectTelemetry}=await import("../scripts/bench-shell/abc-telemetry.mjs");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"graph-abc-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const dir=path.join(root,".gentle-graph");fs.mkdirSync(dir);
+  const row={sessionId:"session",callId:"a",tool:"graph_guide",worktreeRoot:root,viaCodemode:false,bootMs:5,workMs:7,cacheHit:false};
+  fs.writeFileSync(path.join(dir,"telemetry.prev.jsonl"),JSON.stringify(row));
+  fs.writeFileSync(path.join(dir,"telemetry.jsonl"),[row,{...row,callId:"b",viaCodemode:true,cacheHit:true}].map(x=>JSON.stringify(x)).join("\n"));
+  const result=collectTelemetry(root,root,["a","c"].map(id=>({id,tool:row.tool})));
+  assert.deepEqual(result.calls.map(e=>[e.callId,e.linked,e.viaCodemode,e.cacheHit]),[["a",true,false,false],["b",false,true,true]]);
+  assert.equal(result.missing,1);assert.equal(result.malformed,0);
+  assert(fs.existsSync(path.join(root,"telemetry.prev.jsonl")));
+});

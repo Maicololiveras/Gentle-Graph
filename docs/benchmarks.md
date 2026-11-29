@@ -53,9 +53,9 @@ Run the nine-session launcher from the Gentle Graph checkout. The launcher pins 
 | --- | --- |
 | A | Gentle Shell at `c9b59eab57a56224c76b99e1caa9bb94cb113dc8` |
 | B | Same host plus CodeGraph over stdio MCP with direct exposure |
-| C | Same host plus Gentle Graph at `0c286bfe967bc43a141284054834db5e5a0f1225` |
+| C | Same host plus Gentle Graph at `9534ef40d10707e6906874605c8ccdc169d89160` |
 
-Use Windows, Node 24, Git, TypeScript 5.9.3, Pi 1.6.0 and a working `codegraph --version`. Both Git clones must contain the pinned commits. The launcher uses the host's installed modules by default. Set `GENTLE_ABC_MODULES` to an alternate modules directory if necessary. If the host supplies a different Pi version, set `GENTLE_ABC_PI_PACKAGE` to the isolated 1.6.0 **package directory containing package.json**.
+Use Windows, Node 24, Git, TypeScript 5.9.3, Pi 1.6.0 and CodeGraph 1.6.4 on PATH. Both Git clones must contain the pinned commits. The launcher uses the host's installed modules by default. Set `GENTLE_ABC_MODULES` to an alternate modules directory if necessary. If the host supplies a different Pi version, set `GENTLE_ABC_PI_PACKAGE` to the isolated 1.6.0 **package directory containing package.json**.
 
 Configure a working `mcpServers.codegraph` stdio entry in Pi's `mcp.json` or point `GENTLE_ABC_MCP_CONFIG` at that file. Only B gets this server. Its working directory is B's worktree. Use `{worktree}` in arguments requiring an explicit repository path. Optional `CODEGRAPH_PREPARE_ARGV` runs before the session. On Windows use a native executable or invoke a script through Node.
 
@@ -63,10 +63,10 @@ Configure a working `mcpServers.codegraph` stdio entry in Pi's `mcp.json` or poi
 node scripts/bench-gentle-shell.mjs --abc "C:\repos\gentle-shell"
 ```
 
-Authorize the device code in your browser when prompted. The launcher uses a dedicated in-memory OAuth session. All nine worktrees and Pi homes undergo a clean typecheck and an RPC model/tool check before the first prompt. Append `--preflight-only` if you only want those checks. Use `--cleanup-check` to exercise the same nine RPC loadouts and cleanup with a synthetic in-memory credential. This mode skips device authorization, sends no model prompts and does not verify provider access. Each invocation starts a new run.
+Authorize the device code in your browser when prompted. The launcher uses a dedicated in-memory OAuth session. All nine worktrees and Pi homes undergo a clean typecheck and an RPC model/tool check before the first prompt. Append `--preflight-only` if you only want those checks. Use `--cleanup-check` to exercise the same nine RPC loadouts and cleanup with a synthetic in-memory credential. This mode skips device authorization, sends no model prompts and does not verify provider access. Each invocation starts a new run. Select `--profile default` for the original overlay task or `--profile multilayer` for the Desktop RPC task. Run each paid profile once for 18 independent sessions in total. Use the same launcher revision for both profiles.
 
-The launcher uses `openai-codex/gpt-6.2-sol` with high reasoning and the original task in orders ABC, BCA and CAB. It runs the pinned verifier and TypeScript separately. It retains verification failures and computes totals over rounds where all three arms were valid. A missing first edit is recorded as unavailable. Nested tool calls use Pi's parent call IDs.
+The launcher uses `openai-codex/gpt-6.2-sol` with high reasoning and the selected task in orders ABC, BCA and CAB. It runs the pinned verifier and TypeScript separately. It retains verification failures and computes totals over rounds where all three arms were valid. A missing first edit is recorded as unavailable. Nested tool calls use Pi's parent call IDs.
 
-Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-0c286bf-c9b59ea`. Each run has its own evidence directory. Read `summary.json` and `informe-abc.md` alongside per-arm transcripts, patches and verification logs. Savings are `100 × (reference − C) / reference`; positive values mean C used less. A preflight failure produces no comparable rounds.
+Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-9534ef4-c9b59ea`. Each run has its own evidence directory. Read `summary.json` and `informe-abc.md` alongside per-arm transcripts, patches and verification logs. Savings are `100 × (reference − C) / reference`; positive values mean C used less. A preflight failure produces no comparable rounds.
 
 [Project overview](../README.md) · [Contributor checks](../CONTRIBUTING.md)

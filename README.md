@@ -16,6 +16,7 @@ This command inspects the current checkout. To inspect another project, pass `{ 
 
 - [Install in Gentle Shell, configure subagents and verify a session](docs/gentle-graph-integration.md)
 - [Run benchmarks, replay a saved pair and interpret results](docs/benchmarks.md)
+- [Compare CodeGraph and Gentle Graph for Gentle Shell](docs/codegraph-comparison.md)
 - [Contribute a language adapter and run CI checks](CONTRIBUTING.md)
 - [Agent usage instructions](skills/gentle-graph/SKILL.md) · [Contributor instructions for agents](skills/gentle-graph-contributor/SKILL.md)
 

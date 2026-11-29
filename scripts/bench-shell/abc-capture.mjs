@@ -1,3 +1,4 @@
+import {waitForLoadout,isCodeGraph} from "./abc-loadout.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -14,21 +15,24 @@ export default function capture(pi) {
   if (probe) {
     pi.on("session_start", (_event, ctx) => {
       // MCP connects asynchronously. No prompt is sent to this RPC session.
-      const deadline = Date.now() + 45000;
-      const timer = setInterval(async () => {
-        const state = snapshot(ctx);
-        if (process.env.GENTLE_ABC_ARM === "B" &&
-            !state.active.some(n => n.startsWith("mcp__codegraph__")) && Date.now() < deadline) return;
-        clearInterval(timer);
-        try {
-          state.available = (await ctx.modelRegistry.getAvailable()).some(m => m.provider + "/" + m.id === state.model);
-          save("preflight-tools.json", state);
-        } finally { ctx.shutdown(); }
-      }, 200);
+      // Let the remaining session_start handlers run before waiting for MCP.
+      setImmediate(async () => {
+        try{
+          const state=await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM);
+          state.available=(await ctx.modelRegistry.getAvailable()).some(m=>m.provider+"/"+m.id===state.model);
+          save("preflight-tools.json",state);
+        }finally{ctx.shutdown();}
+      });
     });
     return;
   }
-  pi.on("before_agent_start", (_event, ctx) => save("active-tools.json", snapshot(ctx)));
+  pi.on("before_agent_start",async (_event,ctx)=>{
+    save("active-tools.json",await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM));
+  });
+  pi.on("tool_execution_end",e=>{
+    if(isCodeGraph(e.toolName) && e.isError===false)
+      fs.appendFileSync(path.join(dir,"mcp-success.jsonl"),JSON.stringify({id:e.toolCallId,tool:e.toolName,success:true})+"\n");
+  });
   pi.on("tool_execution_start", e => {
     const row = {time:Date.now(), id:e.toolCallId, parent:e.parentToolCallId, tool:e.toolName};
     if (["bash","powershell"].includes(row.tool)) row.search = /\b(?:rg|grep|findstr|Select-String)\b/i.test(e.args?.command ?? "");
