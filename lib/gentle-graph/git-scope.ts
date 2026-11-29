@@ -140,11 +140,30 @@ export function gitInventory(root:string):Inventory|null {
 
 export function gitWorkspaceInventory(root: string): Inventory | null {
   const layout = rootLayout(root);
-  // Git's native decoder streams large Linux indexes without allocating one
-  // Buffer slice and checking one entry header per tracked path in JS.
-  if(process.platform==="linux" && layout && (fs.statSync(path.join(layout.dir,"index"),{throwIfNoEntry:false})?.size??0)>1_000_000){
-    const tracked=gitPathsSync(root,["ls-files","--cached","--deduplicate","-z","--","."]);
-    if(tracked)return inventoryFromStatus(root,tracked);
+  // Collect inventory and unstaged changes in one native index walk. Git
+  // reports modified/deleted paths in addition to their cached entry.
+  if (process.platform === "linux" && layout && (fs.statSync(path.join(layout.dir,"index"),{throwIfNoEntry:false})?.size ?? 0) > 1_000_000) {
+    const rows = gitTextSync(root,["ls-files","-t","--cached","--modified","--others","--exclude-standard","-z","--","."]);
+    if (rows !== null) {
+      const files:string[] = [], untracked:string[] = [], dirty = new Set<string>();
+      let ordinary = true;
+      for (let start=0,end=rows.indexOf("\0"); end>=0; start=end+1,end=rows.indexOf("\0",start)) {
+        const file=rows.slice(start+2,end);
+        switch (rows[start]) {
+          case "H": files.push(file); break;
+          case "?": files.push(file); untracked.push(file); dirty.add(file); break;
+          case "C": case "R": dirty.add(file); break;
+          default: ordinary=false;
+        }
+      }
+      if (ordinary) {
+        const staged=gitPathsSync(root,["diff","--cached","--name-only","--no-renames","-z","--","."]);
+        if (staged) {
+          for (const file of staged) dirty.add(file);
+          return {files,untracked,dirty:[...dirty].filter(isIndexableFile)};
+        }
+      }
+    }
   }
   const before = layout && process.platform === "linux" ? fs.statSync(path.join(layout.dir,"index"),{bigint:true,throwIfNoEntry:false}) : undefined;
   const indexSecond=before ? Number(before.mtimeNs/1000000000n) : Infinity;

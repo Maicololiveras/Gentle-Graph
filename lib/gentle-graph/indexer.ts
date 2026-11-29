@@ -136,7 +136,6 @@ function classifyFiles(root:string,tracked:Inventory|null){
       if (!skipFolder) folders.add(folder);
     }
     if (skipFolder) continue;
-    if (/config\.|go\.mod$|Cargo\.toml$/.test(file) && isAliasConfig(file))aliasConfigs.push(file);
     const dot = file.lastIndexOf(".");
     const extension = dot > slash + 1 ? file.slice(dot) : "";
     // Resolve the language once per extension run. Generated C# exclusions
@@ -146,6 +145,7 @@ function classifyFiles(root:string,tracked:Inventory|null){
       adapter = extension ? languageForExtension(extension) : undefined;
       isCSharp = extension.toLowerCase() === ".cs";
     }
+    if ((!adapter || file.includes("svelte.config.")) && isAliasConfig(file))aliasConfigs.push(file);
     if (adapter) {
       if (file.indexOf(".", slash + 1) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) continue;
       if (isCSharp && !isIndexableFile(file)) continue;
