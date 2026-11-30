@@ -104,7 +104,15 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 				includeSnippets?: boolean;
 			};
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			return timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets}));
+			return timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), async () => {
+      const reply=await sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets});
+      if(process.env.GENTLE_PI_AGENTS_CHILD==="1"){
+        const {packEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
+        const block=packEvidence(root,reply.text,(includeSnippets ? 3000 : 1199)-Buffer.byteLength(reply.text)-1);
+        if(block)return {...reply,text:reply.text+"\n"+block};
+      }
+      return reply;
+      });
 		},
 	});
 
@@ -186,9 +194,16 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
     }
   });
 
-	pi.on("before_agent_start", (event) => {
+	pi.on("before_agent_start", async (event,ctx) => {
 		const options=event.systemPromptOptions;
-        const hint=graphHint(options?.selectedTools);
+        const {selectedTools}=options??{};
+        const prompt = "prompt" in event && typeof event.prompt === "string" ? event.prompt : "";
+        if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && selectedTools?.includes("read") && prompt.includes("GG-EVIDENCE/1 ")){
+          const {receiveEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
+          const received=receiveEvidence(ctx.cwd,prompt);
+          if(received){appendSystemPromptOnce(options,received);return;}
+        }
+        const hint=graphHint(selectedTools);
         if(hint)appendSystemPromptOnce(options,hint);
 		return undefined;
 	});
