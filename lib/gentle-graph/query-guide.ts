@@ -183,6 +183,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       break;
     }
   }
+  const identifiers = new Set(intent.match(/[$\w]+/g) ?? []);
   for (const module of top) {
     const node=index.files[module.file];
     const operations=node.symbols.filter(s=>s.exported && (s.kind==="function" || s.kind==="method" || s.kind==="const"));
@@ -195,7 +196,10 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       module.associatedTest=testByStem.get(path.posix.parse(module.file).name);
       continue;
     }
-    module.coordinate=symbol.name+" L"+symbol.line+"-"+symbol.endLine + (site ? " "+site.literal+" @"+site.line : "");
+    const named = operations.filter(op => identifiers.has(op.name));
+    const range = !site && named.length > 1 ? named : [symbol];
+    const start = Math.min(...range.map(op => op.line)), end = Math.max(...range.map(op => op.endLine));
+    module.coordinate=range.map(op => op.name).join(",")+" L"+start+"-"+end + (site ? " "+site.literal+" @"+site.line : "");
     const short=symbol.name.split(/::|\./).at(-1);
     const callers=lookup.callersByName.get(symbol.name)??(lookup.symbolByName.get(short)?.length===1?lookup.callersByName.get(short):[])??[];
     const caller=callers.find(s=>s.file===entry?.path && s.file!==module.file) ?? callers.find(s=>s.file!==module.file);

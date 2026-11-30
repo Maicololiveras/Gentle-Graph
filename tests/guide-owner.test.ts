@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {it} from 'node:test';
+import {graphGuide} from '../lib/gentle-graph/index.ts';
+
+const intents = [
+  'Locate Gentle Shell subagent tool override configuration loader literal keys unknown agent warnings discovery application and tests',
+  'loadToolOverlays applyToolOverlay tool-overlays config permission files regression tests and user docs configuration format',
+  'Locate existing subagent tool grant/revoke config loader literal per-name API, unknown agent warnings and normal discovery, tests and docs',
+  'Locate subagent tool overrides configuration per agent global project merge unknown agent warning and discovery caching plus tests',
+];
+for (const [i, intent] of intents.entries()) it(`keeps the overlay owner and discovery caller for measured intent ${i+1}`, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guide-owner-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const files = {
+    'agents-config.ts': "import {loadToolOverlays, applyToolOverlay} from './agent-tool-overlay.ts';\nimport {gentlePiConfigHome} from './gentle-agent-config-home.ts';\nexport function discoverAgentsIn(){ return applyToolOverlay(loadToolOverlays(gentlePiConfigHome())); }\nexport function unknownSubagentDiscoveryKeys(){}\nexport function parseDiscoveryConfig(){}\nexport function listAgentWarnings(){}\nexport function listGlobalProjectOverrides(){}\nexport function mergeToolConfiguration(){}",
+    'agent-tool-overlay.ts': 'export function loadToolOverlays(){\n  return [];\n}\n\nexport function applyToolOverlay(value){\n  return value;\n}',
+    'gentle-agent-config-home.ts': 'export function gentlePiConfigHome(){ return 1; }\nexport function agentHome(){}',
+    'agent-discovery.ts': 'export function discoverUnknownAgentKeys(){}\nexport function subagentWarnings(){}',
+    'agent-status.ts': 'export function reportUnknownAgentDiscovery(){}\nexport function subagentWarnings(){}',
+  };
+  for (const [file, source] of Object.entries(files)) fs.writeFileSync(path.join(root,file),source);
+  const top = graphGuide(intent,{projectRoot:root}).recommendedModules.slice(0,3);
+  assert.ok(top.some(m=>m.file==='agents-config.ts'), 'missing caller');
+  const owner = top.find(m=>m.file==='agent-tool-overlay.ts');
+  assert.ok(owner, `missing owner: ${top.map(m=>m.file)}`);
+  if (i===1) {
+    const range = owner.coordinate?.match(/ L(\d+)-(\d+)/);
+    assert.ok(range);
+    for (const [symbol,start,end] of [['loadToolOverlays',1,3],['applyToolOverlay',5,7]] as const)
+      assert.ok(+range[1]<=start && +range[2]>=end, `${symbol} outside ${owner.coordinate}`);
+  }
+});
