@@ -187,9 +187,9 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
       return timedQuery(id,"graph_guard_diff",root,ctx?.sessionManager?.getSessionId?.(),async()=>{
         const start=performance.now();
         const {guardDiff}=await import("../lib/gentle-graph/diff-guard.ts");
-        const text=guardDiff(root);
+        const {text,partial,reviewedCount}=guardDiff(root);
         const workMs=performance.now()-start;
-        return {text,mode:"diff",partial:false,cacheHit:null,indexed:0,engineMs:workMs,bootMs:0,workMs};
+        return {text,mode:"diff",partial,cacheHit:null,indexed:reviewedCount,engineMs:workMs,bootMs:0,workMs};
       });
     }
   });

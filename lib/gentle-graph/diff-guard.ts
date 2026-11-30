@@ -19,16 +19,25 @@ function localFile(root:string,file:string){
   }catch{/* A deletion is still considered when checking registered patterns. */}
 }
 
-export function guardDiff(projectRoot:string):string {
+export function guardDiff(projectRoot:string) {
   const root=fs.realpathSync(projectRoot);
-  let changed:string[]|null;
-  try{changed=gitPathsSync(root,["diff","--relative","--name-only","--no-renames","-z","HEAD","--","."]);}
-  catch{return "Diff unavailable.";}
-  if(!changed)return "Diff unavailable.";
-  if(!changed.length)return "No tracked changes.";
+  const touched=new Set<string>();
+  const reasons=new Set<string>();
+  for(const [label,args] of [
+    ["tracked diff",["diff","--relative","--name-only","--no-renames","-z","HEAD","--","."]],
+    ["untracked inventory",["ls-files","--others","--exclude-standard","-z","--","."]]
+  ] as const){
+    try {
+      const files=gitPathsSync(root,[...args]);
+      if(files===null)reasons.add(label+" unavailable");
+      else for(const file of files)touched.add(file);
+    }catch{reasons.add(label+" unavailable");}
+  }
+  const changed=[...touched];
+  let reviewedCount=0;
   const findings=new Set<string>();
   const rules=loadArchGuide(root);
-  const touched=new Set(changed);
+
   const projects=changed.filter(f=>f.endsWith(".csproj") && localFile(root,f));
   const profile=detectArchitecture(root,changed,projects,[],{});
   for(const project of profile.projects){
@@ -38,11 +47,15 @@ export function guardDiff(projectRoot:string):string {
   }
   const paths={has:(file:string)=>!!localFile(root,file)} as Set<string>;
   for(const file of changed){
-    if(findings.size>=3)break;
-    if(!isIndexableFile(file))continue;
+
+    if(!isIndexableFile(file)){reviewedCount++;continue;}
     const stat=localFile(root,file);
-    if(!stat || stat.size>256*1024)continue;
-    const node=parseSourceFile(root,file,fs.readFileSync(path.join(root,file),"utf8"),true);
+    if(!stat){if(fs.existsSync(path.join(root,file)))reasons.add("non-regular or outside checkout");else reviewedCount++;continue;}
+    if(stat.size>256*1024){reasons.add("source exceeds 256 KiB");continue;}
+    let node;
+    try {node=parseSourceFile(root,file,fs.readFileSync(path.join(root,file),"utf8"),true);}
+    catch{reasons.add("source unreadable");continue;}
+    reviewedCount++;
     for(const spec of node.imports){
       if(!domain.test(file))continue;
       const target=resolveImport(file,spec,paths,root);
@@ -61,5 +74,8 @@ export function guardDiff(projectRoot:string):string {
     if(files.some(f=>touched.has(f)) && (pattern.stale || files.some(f=>!localFile(root,f))))
       findings.add("Stale pattern: "+pattern.entry);
   }
-  return [...findings].slice(0,3).map(line=>line.replace(/[\r\n]/g," ")).join("\n") || "No boundary findings in tracked changes.";
+  const lines=[...findings].slice(0,3).map(line=>line.replace(/[\r\n]/g," "));
+  if(reasons.size)lines.push("Partial review: "+reviewedCount+"/"+changed.length+" known paths; "+[...reasons].join(", ")+".");
+  return {text:lines.join("\n") || (changed.length?"No boundary findings in changed files.":"No changes."),
+    partial:reasons.size>0,reviewedCount};
 }

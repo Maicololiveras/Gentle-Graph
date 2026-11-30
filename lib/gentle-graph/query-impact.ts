@@ -31,6 +31,7 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
       indexSpecificFiles(resolved,[owner],{index:scope.index,paths:scope.paths,deadline});
     } else {
       initialHits=yield [term];
+      if(!initialHits && scope.git)scope.degraded=true;
       if(initialHits)indexSpecificFiles(resolved,possibleModuleDefinitions(resolved,initialHits,term),{index:scope.index,paths:scope.paths,deadline});
     }
   }

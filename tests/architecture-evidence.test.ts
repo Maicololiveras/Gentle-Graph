@@ -107,7 +107,7 @@ it("checks staged and unstaged C# references, relative imports and registered he
   git("add",project);
   write("Domain/model.ts",'import {connect} from "../Infrastructure/db";\nexport function money(){return connect()}');
   const start=performance.now();
-  const report=guardDiff(root);
+  const report=guardDiff(root).text;
   t.diagnostic("diff guard "+(performance.now()-start).toFixed(2)+" ms");
   assert.match(report,/Boundary: Domain\/Billing.Domain.csproj -> WPF\/Billing.Wpf.csproj/);
   assert.match(report,/Boundary: Domain\/model.ts -> Infrastructure\/db.ts/);
@@ -116,7 +116,7 @@ it("checks staged and unstaged C# references, relative imports and registered he
   git("restore","--staged",project);
   git("restore",project,"Domain/model.ts");
   fs.unlinkSync(path.join(root,"Domain/money.ts"));
-  assert.match(guardDiff(root),/^Stale pattern:/);
+  assert.match(guardDiff(root).text,/^Stale pattern:/);
 });
 
 it("hides the diff guard declaration in the orchestrator's regular loadout",t=>{
@@ -125,4 +125,65 @@ it("hides the diff guard declaration in the orchestrator's regular loadout",t=>{
   const guard=tools.get("graph_guard_diff");
   for(const declared of [["graph_guard_diff"],["graph_guard_diff","codemode"]])
     assert.deepEqual(guard.prepareLoadout({declared}),{hiddenDeclarations:["graph_guard_diff"]});
+});
+
+
+for(const useGit of [true,false])it("scopes packages/billing with Git="+useGit,t=>{
+  const {root,write,git}=fixture(t);
+  if(!useGit)fs.rmSync(path.join(root,".git"),{recursive:true,force:true});
+  for(const folder of ["billing","billing-other","Old.1.0"]){
+    write("packages/"+folder+"/invoice.ts","export function calculateInvoice(){return 42;}");
+  }
+  write("packages/Old.1.0/Old.nuspec","<package/>");
+  if(useGit)git("add",".");
+  const modules=(scope:string)=>graphGuide("calculateInvoice",{projectRoot:root,scope}).recommendedModules.map(m=>m.file);
+  assert.deepEqual(modules("packages/billing"),["packages/billing/invoice.ts"]);
+  assert.deepEqual(modules("packages/Old.1.0"),[]);
+  write("packages/repositories.config","<repositories/>");
+  assert.deepEqual(modules("packages/billing"),[]);
+});
+
+it("reviews an untracked boundary violation and skips ignored files",t=>{
+  const {root,write,commit}=fixture(t);
+  write("Infrastructure/db.ts","export const db=1;");
+  write(".gitignore",".gentle-graph/\nignored.ts\n");
+  commit();
+  write("Domain/model.ts",'import {db} from "../Infrastructure/db"; export const model=db;');
+  write("ignored.ts","export const ignored=1;");
+  const result=guardDiff(root);
+  assert.equal(result.reviewedCount,1);
+  assert.equal(result.partial,false);
+  assert.match(result.text,/Boundary: Domain\/model.ts -> Infrastructure\/db.ts/);
+});
+
+it("reports unavailable Git evidence as partial",t=>{
+  const {root}=fixture(t);
+  fs.rmSync(path.join(root,".git"),{recursive:true,force:true});
+  const result=guardDiff(root);
+  assert.equal(result.partial,true);
+  assert.equal(result.reviewedCount,0);
+  assert.match(result.text,/tracked diff unavailable/);
+});
+
+it("keeps the indexed frontier on a failed Git search and bounds partial-name candidates",async t=>{
+  const {root,write,git}=fixture(t);
+  for(let i=0;i<510;i++)write("candidate"+i+".ts","export function unrelated(){}");
+  git("add",".");
+  const {syncGraphIndex}=await import("../lib/gentle-graph/indexer.ts");
+  const {inspectSteps}=await import("../lib/gentle-graph/query-inspect.ts");
+  const {searchFrontier}=await import("../lib/gentle-graph/query-shared.ts");
+  const scope=syncGraphIndex(root,{dirty:[]});
+  assert.equal(scope.mode,"jit");
+  const before=Object.keys(scope.index.files);
+  const search=searchFrontier(root,scope)(["missing"]);
+  search.next();
+  search.next(null);
+  assert.equal(scope.degraded,true);
+  assert.deepEqual(Object.keys(scope.index.files),before);
+  scope.degraded=false;
+  const inspect=inspectSteps("candidate",{},root,scope);
+  let step=inspect.next();
+  while(!step.done)step=inspect.next([]);
+  assert.equal(scope.degraded,true);
+  assert.ok(Object.keys(scope.index.files).length<=before.length+80);
 });
