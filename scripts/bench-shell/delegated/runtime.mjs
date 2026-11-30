@@ -21,7 +21,7 @@ export function pinChildRuntime(cli,access){
     const child=spawn(command,[wrapper,cli,...args.slice(1),"-e",capture],{
       ...options,env:{...options.env,GENTLE_ABC_KEEP_HOST_IPC:"1"}
     });
-    if(process.env.GENTLE_ABC_CONTROL_ROLE) interceptControl(child);
+    if(process.env.GENTLE_ABC_CONTROL_ROLE) interceptControl(child,globalThis[Symbol.for("gentleGraph.childState")]);
     child.once("spawn",()=>child.send(access,error=>{if(error)child.kill();}));
     return child;
   };
@@ -29,22 +29,25 @@ export function pinChildRuntime(cli,access){
 }
 
 // Only the host runner's get_state request may reach a control child.
-function interceptControl(child){
-  const outcome=globalThis[Symbol.for("gentleGraph.childState")];
+export function interceptControl(child,outcome){
   const write=child.stdin.write.bind(child.stdin);
   let id, state, intercepted=false;
   const finish=()=>{if(intercepted && state)outcome.resolve(state);};
   child.stdin.write=line=>{
     const command=JSON.parse(line);
     if(command.type==="get_state"){id=command.id;return write(line);}
-    if(command.type==="prompt"){intercepted=true;finish();}
+    if(["prompt","steer","follow_up"].includes(command.type)){
+      if(id===undefined)outcome.reject(Error(command.type+" before get_state"));
+      else {intercepted=true;finish();}
+    }
     return true;
   };
   const lines=createInterface({input:child.stdout});
   lines.on("line",line=>{
     let event;
     try{event=JSON.parse(line);}catch{return;}
-    if(event.type==="response" && event.command==="get_state" && event.id===id && event.success){
+    if(event.type==="response" && event.command==="get_state" && id!==undefined && event.id===id){
+      if(!event.success || !event.data){outcome.reject(Error("Missing get_state response data"));return;}
       state=event.data;
       finish();
     }

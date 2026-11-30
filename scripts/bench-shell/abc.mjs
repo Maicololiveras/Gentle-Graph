@@ -9,7 +9,7 @@ import {deviceSession, runPi, runJobChild} from "./abc-auth.mjs";
 import {sessionMetrics} from "./session-metrics.mjs";
 import {capturePatch, cleanWorktrees} from "./abc-worktree.mjs";
 import {openWindowsJob} from "./abc-job.mjs";
-import {checkTools,isCodeGraph as isCG} from "./abc-loadout.mjs";
+import {defaultRoute,checkTools,isCodeGraph as isCG} from "./abc-loadout.mjs";
 import {collectTelemetry} from "./abc-telemetry.mjs";
 import {reportABC} from "./abc-report.mjs";
 
@@ -17,7 +17,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const graphRepo = path.resolve(here, "../..");
 const graphSHA = "1c6dbb521d59a8ed140f8b1159259f3cbabdd813";
 const shellSHA = "c9b59eab57a56224c76b99e1caa9bb94cb113dc8";
-const model = "openai-codex/gpt-6.2-sol";
+const model = process.env.GENTLE_BENCH_MODEL || defaultRoute.model;
+const thinking = process.env.GENTLE_BENCH_THINKING || defaultRoute.thinking;
+const route = {model,thinking};
 const orders = ["ABC","BCA","CAB"];
 const names = {A:"gs-base", B:"gs-codegraph", C:"gs-gentle-graph"};
 const read = file => JSON.parse(fs.readFileSync(file,"utf8").replace(/^\uFEFF/,""));
@@ -108,7 +110,7 @@ export async function runABC(argv){
     if(git(dest,"rev-parse","HEAD").trim()!==sha)throw Error("Unexpected HEAD at "+dest);
     fs.symlinkSync(modules,path.join(dest,"node_modules"),"junction");
   }
-  const manifest={out,profile,graphSHA,shellSHA,harnessSHA:git(graphRepo,"rev-parse","HEAD").trim(),model,thinking:"high",
+  const manifest={out,profile,graphSHA,shellSHA,harnessSHA:git(graphRepo,"rev-parse","HEAD").trim(),model,thinking,
     os:os.version()+" "+os.release()+" "+os.arch(),node:process.version,pi,piPackage:pkg,piBin:bin,piRuntime:cli,modules,typescript:ts,codegraph:cgVersion,binary,orders,arms:names,rows:[]};
   const environments=[];
   const retained=new Set();
@@ -133,11 +135,11 @@ export async function runABC(argv){
       const env={...process.env,HOME:home,USERPROFILE:home,APPDATA:path.join(home,"Roaming"),LOCALAPPDATA:path.join(home,"Local"),
         PI_CODING_AGENT_DIR:agent,GENTLE_PI_AGENT_HOME:agent,GENTLE_PI_CONFIG_HOME:path.join(home,".pi","gentle-ai"),
         XDG_CONFIG_HOME:path.join(home,"config"),XDG_DATA_HOME:path.join(home,"data"),XDG_CACHE_HOME:path.join(home,"cache"),
-        GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:"high",GENTLE_ABC_PROFILE:profile,GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder};
+        GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:thinking,GENTLE_ABC_PROFILE:profile,GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder};
       delete env.GENTLE_SHELL_CHILD_PACKAGE_INJECTION;
       env.GENTLE_GRAPH_TELEMETRY=arm==="C"?"1":"0";
       if(profile==="delegated"){
-        provisionProfile(env.GENTLE_PI_CONFIG_HOME);
+        provisionProfile(env.GENTLE_PI_CONFIG_HOME,route);
         const roleDir=path.join(agent,"agents");
         fs.mkdirSync(roleDir,{recursive:true});
         for(const role of ["explore","worker","verify"]){
@@ -166,7 +168,7 @@ export async function runABC(argv){
         save(path.join(folder,"mcp-config.json"),config);
       }
       if(fs.existsSync(path.join(cwd,".pi/mcp.json")))throw Error("Unexpected project MCP config at "+cwd);
-      const args=["--model",model,"--thinking","high","--session-dir",sessions,"-e",path.join(here,"abc-capture.mjs")];
+      const args=["--model",model,"--thinking",thinking,"--session-dir",sessions,"-e",path.join(here,"abc-capture.mjs")];
       if(arm==="C" && profile!=="delegated")args.push("-e",path.join(engine,"extensions/gentle-graph.ts"));
       const clean=verify(cwd,env,["scripts/check-types.mjs"],path.join(folder,"clean-typecheck.txt"));
       if(clean!==0)throw Error("Clean typecheck failed in "+folder);
@@ -183,10 +185,10 @@ export async function runABC(argv){
         path.join(folder,"preflight.log"),await accessForPi(),true,job);
       if(status!==0)throw Error("Pi preflight failed at "+folder);
       const state=read(path.join(folder,"preflight-tools.json"));
-      if(!state.available || !checkTools(state,arm))throw Error("Invalid model, reasoning, host or graph loadout at "+folder);
+      if(!state.available || !checkTools(state,arm,[],route))throw Error("Invalid model, reasoning, host or graph loadout at "+folder);
       if(profile==="delegated" && r===0){
         const {checkRoles}=await import("./delegated/preflight.mjs");
-        await checkRoles({args,cwd,env,folder,engine,cli,access:{access:"offline-routing-probe",expires:Date.now()+3600000},job});
+        await checkRoles({route,args,cwd,env,folder,engine,cli,access:{access:"offline-routing-probe",expires:Date.now()+3600000},job});
         fs.rmSync(path.join(cwd,".gentle-graph"),{recursive:true,force:true});
       }
       save(path.join(folder,"preflight.json"),{sha:shellSHA,typescript:ts,cleanTypecheck:clean,arm,round:r+1,
@@ -281,7 +283,7 @@ export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retain
   const patch=capturePatch(cwd);
   fs.writeFileSync(path.join(folder,"changes.patch"),patch);
   row.patchBytes=patch.length;
-  row.valid=exit===0 && tests===0 && typecheck===0 && !!state && checkTools(state,arm,[...events,...successes]) &&
+  row.valid=exit===0 && tests===0 && typecheck===0 && !!state && checkTools(state,arm,[...events,...successes],route) &&
     !metric.failedTurn && metric.models.size===1 && metric.models.has(model) && row.tokens>0;
   save(path.join(folder,"results.json"),row);
   reportABC(manifest);
