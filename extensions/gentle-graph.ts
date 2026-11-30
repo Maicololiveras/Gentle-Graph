@@ -13,7 +13,15 @@ import { formatPattern } from "../lib/gentle-graph/format.ts";
 
 const GRAPH_PROMPT_HINT = "Call graph_guide(intent) first before grep/read to locate code, then read only its L<start>-<end> ranges with offset/limit.";
 
-const CODEMODE_HINT = GRAPH_PROMPT_HINT + " In codemode call tools.graph_inspect or tools.graph_impact.";
+export function graphHint(selected: readonly string[] = []) {
+  const hints:string[] = [];
+  if(selected.includes("graph_guide")) hints.push(selected.includes("read") ? GRAPH_PROMPT_HINT : "Use graph_guide to locate relevant code.");
+  if(selected.includes("codemode")){
+    for(const name of ["graph_inspect","graph_impact"])
+      if(selected.includes(name)) hints.push("Use tools."+name+" via codemode.");
+  }
+  return hints.join(" ");
+}
 
 function resolveRoot(explicitRoot?: string, ctxCwd?: string): string {
 	return explicitRoot || ctxCwd || process.env.GENTLE_WORKTREE_ROOT || process.cwd();
@@ -176,7 +184,8 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", (event) => {
 		const options=event.systemPromptOptions;
-        appendSystemPromptOnce(options, options?.selectedTools?.includes("codemode") ? CODEMODE_HINT : GRAPH_PROMPT_HINT);
+        const hint=graphHint(options?.selectedTools);
+        if(hint)appendSystemPromptOnce(options,hint);
 		return undefined;
 	});
 
