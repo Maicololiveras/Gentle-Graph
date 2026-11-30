@@ -587,8 +587,8 @@ it("gives impact its full work budget after startup and labels a missing checkpo
     const pending = Symbol("pending");
     assert.equal(await Promise.race([result, Promise.resolve(pending)]), pending);
     t.mock.timers.tick(1);
-    const {engineMs, bootMs, workMs, ...reply} = await result;
-    assert.ok(engineMs >= workMs && bootMs >= 0 && workMs >= 0);
+    const {engineMs, bootMs, workMs, queueMs, ...reply} = await result;
+    assert.ok(engineMs >= workMs && bootMs >= 0 && workMs >= 0 && queueMs >= 0);
     assert.deepEqual(reply, {
       text:"Partial impact (time budget reached before first checkpoint)",
       mode:"unknown", indexed:null, partial:true, cacheHit:null
@@ -618,7 +618,8 @@ it("reports cold query telemetry and finds an untracked consumer in a fresh work
     assert.ok(warm.workMs >= 0 && warm.engineMs >= warm.workMs);
     assert.equal(first.cacheHit,false);
     assert.equal(warm.cacheHit,true);
-    assert.deepEqual({...warm, cacheHit:first.cacheHit, engineMs:first.engineMs, workMs:first.workMs, bootMs:first.bootMs}, first);
+    assert.ok(first.queueMs >= 0 && warm.queueMs >= 0);
+    assert.deepEqual({...warm, queueMs:first.queueMs, cacheHit:first.cacheHit, engineMs:first.engineMs, workMs:first.workMs, bootMs:first.bootMs}, first);
   }finally{await closeQuerySessions();}
   const persisted=JSON.parse(fs.readFileSync(path.join(root,".gentle-graph/index.json"),"utf8"));
   assert.ok(persisted.files["extra.test.ts"]);

@@ -14,7 +14,7 @@ import {reportABC} from "./abc-report.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const graphRepo = path.resolve(here, "../..");
-const graphSHA = "24ea4ccdce096ef660f22e89de7f56f756d47cff";
+const graphSHA = "1064fec7849f9c1de9efdf1d42169c88256a0398";
 const shellSHA = "c9b59eab57a56224c76b99e1caa9bb94cb113dc8";
 const model = "openai-codex/gpt-6.2-sol";
 const orders = ["ABC","BCA","CAB"];
@@ -136,6 +136,12 @@ export async function runABC(argv){
       delete env.GENTLE_SHELL_CHILD_PACKAGE_INJECTION;
       env.GENTLE_GRAPH_TELEMETRY=arm==="C"?"1":"0";
       if(profile==="delegated"){
+        const roleDir=path.join(agent,"agents");
+        fs.mkdirSync(roleDir,{recursive:true});
+        for(const role of ["explore","worker","verify"]){
+          const file="gentle-ai-"+role+".md";
+          fs.copyFileSync(path.join(cwd,"assets","agents",file),path.join(roleDir,file));
+        }
         if(arm==="C"){
           const overlays=path.join(env.GENTLE_PI_CONFIG_HOME,"agent-overlays.d");
           fs.mkdirSync(overlays,{recursive:true});
@@ -193,6 +199,12 @@ export async function runABC(argv){
       retained.add(cwd);
       save(path.join(folder,"agent-timing.json"),{start,elapsedMs,agentExit:exit,cwd});
       if(profile==="delegated"){
+        const roleDir=path.join(agent,"agents");
+        fs.mkdirSync(roleDir,{recursive:true});
+        for(const role of ["explore","worker","verify"]){
+          const file="gentle-ai-"+role+".md";
+          fs.copyFileSync(path.join(cwd,"assets","agents",file),path.join(roleDir,file));
+        }
         const agentDir=path.join(env.PI_CODING_AGENT_DIR,"gentle-agents");
         for(const [source,destination] of [["tasks",path.join(folder,"child-tasks")],["sessions",path.join(e.sessions,"children")]]){
           const dir=path.join(agentDir,source);

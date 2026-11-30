@@ -26,7 +26,7 @@ async function check(session){
     const tool=session.agent.state.tools.find(t=>t.name===name);
     assert.ok(tool,name+" missing from "+role);
     const call={type:"toolCall",id:"control-"+role+"-"+name,name,arguments:args};
-    session.agent.appendMessage({role:"assistant",content:[call],model:"offline-fixture",provider:"fixture",timestamp:Date.now(),stopReason:"toolUse"});
+    session.agent.state.messages=[{role:"assistant",content:[call],model:"offline-fixture",provider:"fixture",timestamp:Date.now(),stopReason:"toolUse"}];
     const reply=await tool.execute(call.id,args);
     assert.ok(!reply.isError);
     return reply.content.map(c=>c.text??"").join("\n");
