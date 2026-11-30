@@ -1,6 +1,6 @@
 # Windows benchmark board
 
-Use the launcher from this branch with Node 24, Pi 1.6.0, TypeScript 5.9.3 and CodeGraph 1.6.4. Shell is fixed at c9b59ea and arm C uses d390d94. The CLI records the complete engine, host and harness commits. Keep the existing isolated module path and CodeGraph stdio configuration.
+Use the launcher from this branch with Node 24, Pi 1.6.0, TypeScript 5.9.3 and CodeGraph 1.6.4. Shell is fixed at c9b59ea and arm C uses 1c6dbb5. The CLI records the complete engine, host and harness commits. Keep the existing isolated module path and CodeGraph stdio configuration.
 
 | Profile | Outcome | Evidence required |
 | --- | --- | --- |
