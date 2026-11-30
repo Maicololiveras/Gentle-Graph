@@ -13,6 +13,7 @@ export interface GraphTelemetryEvent {
   worktreeRoot: string;
   tool: GraphTool;
   viaCodemode: boolean | null;
+  queueMs?: number | null;
   bootMs: number | null;
   workMs: number | null;
   engineMs: number;
@@ -31,7 +32,7 @@ export function queryEvent(tool:GraphTool, callId:string, root:string, sessionId
   return {
     ts:new Date().toISOString(), sessionId:sessionId ?? null, callId, actorRole:isChild
       ? process.env.GENTLE_GRAPH_ACTOR_ROLE || "unknown" : "orchestrator",
-    isChild, worktreeRoot:path.resolve(root), tool, viaCodemode, bootMs:reply?.bootMs ?? null,
+    isChild, worktreeRoot:path.resolve(root), tool, viaCodemode, queueMs:reply?.queueMs ?? null, bootMs:reply?.bootMs ?? null,
     workMs:reply?.workMs ?? null, engineMs:reply?.engineMs ?? elapsed, cacheHit:reply?.cacheHit ?? null,
     mode:reply?.mode ?? "unknown", indexed:reply?.indexed ?? null, charsOut:reply?.text.length ?? 0,
     partial:reply?.partial ?? null, scope:reply?.scope ?? null, error
