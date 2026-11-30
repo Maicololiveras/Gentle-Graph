@@ -196,3 +196,45 @@ test("archives rotated C telemetry and reconciles direct, nested and missing cal
   assert.equal(result.missing,1);assert.equal(result.malformed,0);
   assert(fs.existsSync(path.join(root,"telemetry.prev.jsonl")));
 });
+
+test("delegated archives child evidence and persists the measured arm",async t=>{
+  const {runMeasuredArm}=await import("../scripts/bench-shell/abc.mjs");
+  const {execFileSync}=await import("node:child_process");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"gg-delegated-arm-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const cwd=path.join(root,"repo"), folder=path.join(root,"arm"), sessions=path.join(folder,"sessions");
+  const agent=path.join(root,"agent"), modules=path.join(root,"modules");
+  const verifier=path.join(root,"verify.mjs"), tsc=path.join(modules,"typescript/bin/tsc");
+  for(const dir of [cwd,sessions,path.dirname(tsc)]) fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(verifier,"export {};\n");
+  fs.writeFileSync(tsc,"process.exit(0);\n");
+  const git=(...args)=>execFileSync("git",args,{cwd});
+  git("init","-q");
+  fs.writeFileSync(path.join(cwd,"source.txt"),"before\n");
+  git("add","source.txt");
+  git("-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture");
+  const manifest={out:root,orders:["ABC"],profile:"delegated",rows:[]};
+  const env={...process.env,PI_CODING_AGENT_DIR:agent};
+  const arm={r:1,arm:"A",cwd,folder,sessions,env,cgDir:path.join(cwd,".codegraph")};
+  const readJSON=file=>JSON.parse(fs.readFileSync(file,"utf8"));
+  await runMeasuredArm(arm,{profile:"delegated",manifest,modules,verifier,retained:new Set()},async ()=>{
+    const child=path.join(agent,"gentle-agents");
+    for(const dir of ["tasks","sessions"]) fs.mkdirSync(path.join(child,dir),{recursive:true});
+    fs.writeFileSync(path.join(child,"tasks","worker.json"),JSON.stringify({role:"worker"}));
+    const transcript=tokens=>JSON.stringify({message:{role:"assistant",provider:"openai-codex",
+      model:"gpt-6.2-sol",usage:{totalTokens:tokens}}})+"\n";
+    fs.writeFileSync(path.join(child,"sessions","worker.jsonl"),transcript(7));
+    fs.writeFileSync(path.join(sessions,"parent.jsonl"),transcript(11));
+    fs.writeFileSync(path.join(folder,"active-tools.json"),JSON.stringify({model:"openai-codex/gpt-6.2-sol",
+      thinking:"high",active:["gentle_task"],registered:["gentle_task"]}));
+    fs.writeFileSync(path.join(cwd,"source.txt"),"after\n");
+    return 0;
+  });
+  assert.deepEqual(readJSON(path.join(folder,"child-tasks","worker.json")),{role:"worker"});
+  const row=readJSON(path.join(folder,"results.json"));
+  assert.equal(row.valid,true);
+  assert.equal(row.turns,2);
+  assert.equal(row.tokens,18);
+  assert.ok(row.patchBytes>0);
+  assert.deepEqual(readJSON(path.join(root,"summary.json")).rows,[row]);
+});
