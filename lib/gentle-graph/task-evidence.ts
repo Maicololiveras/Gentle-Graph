@@ -2,6 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
+import {diskHead} from "./git-head.ts";
+
+// Reuse only the last Git-confirmed (root, OID) pair. Read the ref on every
+// pack: a checkout, commit or new worktree must not inherit stale identity.
+let verified: {root:string; revision:string} | undefined;
+function evidenceHead(root:string){
+  const observed=diskHead(root);
+  if(observed && verified?.root===root && verified.revision===observed)return observed;
+  const revision=execFileSync("git",["rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();
+  if(observed===revision)verified={root,revision};
+  return revision;
+}
 
 const prefix="GG-EVIDENCE/1 ";
 type Entry={file:string;role:string;symbol:string;start:number;end:number;sha256:string};
@@ -29,7 +41,7 @@ export function packEvidence(root:string,guide:string,budget=6000){
   }
   if(!entries.length)return "";
   let revision:string;
-  try{revision=execFileSync("git",["rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();}
+  try{revision=evidenceHead(root);}
   catch{return "";}
   while(entries.length){
     const block=prefix+JSON.stringify({revision,entries});
