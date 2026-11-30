@@ -197,68 +197,9 @@ export async function runABC(argv){
     save(path.join(out,"summary.json"),manifest);
     if(only)return;
     for(const e of environments){
-      const {cwd,env,folder,arm}=e;
-      console.log("Round",e.r,names[arm]);
       const access=await accessForPi();
-      const start=Date.now(),begin=performance.now();
-      const exit=await runPi(cli,[...e.args,"-p",task],cwd,{...env,GENTLE_ABC_PROBE:"0"},path.join(folder,"agent-output.txt"),access,false,job);
-      const elapsedMs=performance.now()-begin;
-      retained.add(cwd);
-      save(path.join(folder,"agent-timing.json"),{start,elapsedMs,agentExit:exit,cwd});
-      if(profile==="delegated"){
-        const roleDir=path.join(agent,"agents");
-        fs.mkdirSync(roleDir,{recursive:true});
-        for(const role of ["explore","worker","verify"]){
-          const file="gentle-ai-"+role+".md";
-          fs.copyFileSync(path.join(cwd,"assets","agents",file),path.join(roleDir,file));
-        }
-        const agentDir=path.join(env.PI_CODING_AGENT_DIR,"gentle-agents");
-        for(const [source,destination] of [["tasks",path.join(folder,"child-tasks")],["sessions",path.join(e.sessions,"children")]]){
-          const dir=path.join(agentDir,source);
-          if(fs.existsSync(dir))fs.cpSync(dir,destination,{recursive:true});
-        }
-      }
-      const metric=sessionMetrics(e.sessions);
-      const eventsFile=path.join(folder,"calls.jsonl");
-      const events=fs.existsSync(eventsFile)?fs.readFileSync(eventsFile,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):[];
-      const tools={},nested={};
-      for(const event of events){
-        tools[event.tool]=(tools[event.tool]??0)+1;
-        if(event.parent)nested[event.tool]=(nested[event.tool]??0)+1;
-      }
-      const activeFile=path.join(folder,"active-tools.json");
-      const state=fs.existsSync(activeFile)?read(activeFile):null;
-      const initializedAfter=fs.existsSync(e.cgDir);
-      const tests=verify(cwd,env,["--test",verifier],path.join(folder,"verification-tests.txt"));
-      const typecheck=verify(cwd,env,[path.join(modules,"typescript/bin/tsc"),"--noEmit","-p","tsconfig.json"],path.join(folder,"verification-tsc.txt"));
-      const evidenceFile=path.join(folder,"mcp-success.jsonl");
-      const successes=fs.existsSync(evidenceFile)?fs.readFileSync(evidenceFile,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):[];
-      const telemetry=arm==="C"?collectTelemetry(cwd,folder,events):undefined;
-      for(const call of telemetry?.calls??[]){
-        if(call.linked || path.relative(cwd,call.worktreeRoot??"")!=="")continue;
-        tools[call.tool]=(tools[call.tool]??0)+1;
-        if(call.viaCodemode===true)nested[call.tool]=(nested[call.tool]??0)+1;
-      }
-      const firstEdit=events.find(v=>v.tool==="edit");
-      const row={round:e.r,arm,folder,tests,typecheck,agentExit:exit,elapsedMs,firstEditMs:firstEdit?firstEdit.time-start:null,
-        patchBytes:null,turns:metric.turns,tokens:metric.measuredTurns===metric.turns && metric.turns?metric.tokens:null,
-        ...metric.totals,tools,nested,telemetry,searches:events.filter(v=>v.search||["grep","rg","find"].includes(v.tool)).length,
-        graphUsed:Object.keys(tools).some(arm==="B"?isCG:isGG),setupMs:e.setupMs,codegraphBefore:e.initialized,codegraphAfter:initializedAfter,
-        models:[...metric.models],thinking:state?.thinking};
-      const navigation=path.join(folder,"navigation.jsonl");
-      row.guideReplay=replayGuides(fs.existsSync(navigation)?fs.readFileSync(navigation,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):transcriptEvents(e.sessions),start);
-      row.valid=false;
-      manifest.rows.push(row);
-      save(path.join(folder,"results.json"),row);
-      reportABC(manifest);
-      const patch=capturePatch(cwd);
-      fs.writeFileSync(path.join(folder,"changes.patch"),patch);
-      row.patchBytes=patch.length;
-      row.valid=exit===0 && tests===0 && typecheck===0 && !!state && checkTools(state,arm,[...events,...successes]) &&
-        !metric.failedTurn && metric.models.size===1 && metric.models.has(model) && row.tokens>0;
-      save(path.join(folder,"results.json"),row);
-      reportABC(manifest);
-      retained.delete(cwd);
+      await runMeasuredArm(e,{profile,manifest,modules,verifier,retained},({cwd,env,folder,args})=>
+        runPi(cli,[...args,"-p",task],cwd,{...env,GENTLE_ABC_PROBE:"0"},path.join(folder,"agent-output.txt"),access,false,job));
     }
     if(manifest.rows.some(row=>!row.valid))process.exitCode=1;
   }catch(error){
@@ -285,4 +226,62 @@ export async function runABC(argv){
       process.exitCode=1;
     }
   }
+}
+
+export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retained},runSession){
+  const {cwd,env,folder,arm}=e;
+  console.log("Round",e.r,names[arm]);
+  const start=Date.now(),begin=performance.now();
+  const exit=await runSession(e);
+  const elapsedMs=performance.now()-begin;
+  retained.add(cwd);
+  save(path.join(folder,"agent-timing.json"),{start,elapsedMs,agentExit:exit,cwd});
+  if(profile==="delegated"){
+    const agentDir=path.join(env.PI_CODING_AGENT_DIR,"gentle-agents");
+    for(const [source,destination] of [["tasks",path.join(folder,"child-tasks")],["sessions",path.join(e.sessions,"children")]]){
+      const dir=path.join(agentDir,source);
+      if(fs.existsSync(dir))fs.cpSync(dir,destination,{recursive:true});
+    }
+  }
+  const metric=sessionMetrics(e.sessions);
+  const eventsFile=path.join(folder,"calls.jsonl");
+  const events=fs.existsSync(eventsFile)?fs.readFileSync(eventsFile,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):[];
+  const tools={},nested={};
+  for(const event of events){
+    tools[event.tool]=(tools[event.tool]??0)+1;
+    if(event.parent)nested[event.tool]=(nested[event.tool]??0)+1;
+  }
+  const activeFile=path.join(folder,"active-tools.json");
+  const state=fs.existsSync(activeFile)?read(activeFile):null;
+  const initializedAfter=fs.existsSync(e.cgDir);
+  const tests=verify(cwd,env,["--test",verifier],path.join(folder,"verification-tests.txt"));
+  const typecheck=verify(cwd,env,[path.join(modules,"typescript/bin/tsc"),"--noEmit","-p","tsconfig.json"],path.join(folder,"verification-tsc.txt"));
+  const evidenceFile=path.join(folder,"mcp-success.jsonl");
+  const successes=fs.existsSync(evidenceFile)?fs.readFileSync(evidenceFile,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):[];
+  const telemetry=arm==="C"?collectTelemetry(cwd,folder,events):undefined;
+  for(const call of telemetry?.calls??[]){
+    if(call.linked || path.relative(cwd,call.worktreeRoot??"")!=="")continue;
+    tools[call.tool]=(tools[call.tool]??0)+1;
+    if(call.viaCodemode===true)nested[call.tool]=(nested[call.tool]??0)+1;
+  }
+  const firstEdit=events.find(v=>v.tool==="edit");
+  const row={round:e.r,arm,folder,tests,typecheck,agentExit:exit,elapsedMs,firstEditMs:firstEdit?firstEdit.time-start:null,
+    patchBytes:null,turns:metric.turns,tokens:metric.measuredTurns===metric.turns && metric.turns?metric.tokens:null,
+    ...metric.totals,tools,nested,telemetry,searches:events.filter(v=>v.search||["grep","rg","find"].includes(v.tool)).length,
+    graphUsed:Object.keys(tools).some(arm==="B"?isCG:isGG),setupMs:e.setupMs,codegraphBefore:e.initialized,codegraphAfter:initializedAfter,
+    models:[...metric.models],thinking:state?.thinking};
+  const navigation=path.join(folder,"navigation.jsonl");
+  row.guideReplay=replayGuides(fs.existsSync(navigation)?fs.readFileSync(navigation,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):transcriptEvents(e.sessions),start);
+  row.valid=false;
+  manifest.rows.push(row);
+  save(path.join(folder,"results.json"),row);
+  reportABC(manifest);
+  const patch=capturePatch(cwd);
+  fs.writeFileSync(path.join(folder,"changes.patch"),patch);
+  row.patchBytes=patch.length;
+  row.valid=exit===0 && tests===0 && typecheck===0 && !!state && checkTools(state,arm,[...events,...successes]) &&
+    !metric.failedTurn && metric.models.size===1 && metric.models.has(model) && row.tokens>0;
+  save(path.join(folder,"results.json"),row);
+  reportABC(manifest);
+  retained.delete(cwd);
 }
