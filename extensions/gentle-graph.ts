@@ -191,9 +191,10 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event,ctx) => {
 		const options=event.systemPromptOptions;
         const {selectedTools}=options??{};
-        if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && selectedTools?.includes("read") && event.prompt?.includes("GG-EVIDENCE/1 ")){
+        const prompt = "prompt" in event && typeof event.prompt === "string" ? event.prompt : "";
+        if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && selectedTools?.includes("read") && prompt.includes("GG-EVIDENCE/1 ")){
           const {receiveEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
-          const received=receiveEvidence(ctx.cwd,event.prompt);
+          const received=receiveEvidence(ctx.cwd,prompt);
           if(received){appendSystemPromptOnce(options,received);return;}
         }
         const hint=graphHint(selectedTools);
