@@ -4,7 +4,7 @@ import path from "node:path";
 import {runPi} from "../abc-auth.mjs";
 import {roles,verifyChild} from "./profile.mjs";
 
-export async function checkRoles({args,cwd,env,folder,engine,cli,access,job}){
+export async function checkRoles({route,args,cwd,env,folder,engine,cli,access,job}){
   for(const role of roles){
     const probeEnv={...env,GENTLE_ABC_PROBE:"1",GENTLE_ABC_CONTROL_ROLE:role,GENTLE_ABC_ENGINE:engine};
     const code=await runPi(cli,[...args,"--mode","rpc","--no-session"],cwd,probeEnv,
@@ -12,6 +12,6 @@ export async function checkRoles({args,cwd,env,folder,engine,cli,access,job}){
     if(code!==0)throw Error(role+" control failed: "+fs.readFileSync(path.join(folder,"control-"+role+".log"),"utf8").slice(-4000));
     const result=JSON.parse(fs.readFileSync(path.join(folder,"control-"+role+".json"),"utf8"));
     assert.equal(result.passed,true);
-    verifyChild(env.GENTLE_PI_CONFIG_HOME,role,result.state);
+    verifyChild(env.GENTLE_PI_CONFIG_HOME,role,result.state,route);
   }
 }

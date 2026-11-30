@@ -243,12 +243,43 @@ test("delegated control requires both the active profile and exact child RPC sta
   const {provisionProfile,verifyChild,roles}=await import("../scripts/bench-shell/delegated/profile.mjs");
   const home=fs.mkdtempSync(path.join(os.tmpdir(),"abc-profile-"));
   t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
-  const state={model:{provider:"openai-codex",id:"gpt-6.2-sol"},thinkingLevel:"high"};
-  assert.throws(()=>verifyChild(home,"worker",state),{code:"ENOENT"});
-  provisionProfile(home);
+  const route={model:"openrouter/anthropic/claude",thinking:"medium"};
+  const state={model:{provider:"openrouter",id:"anthropic/claude"},thinkingLevel:"medium"};
+  assert.throws(()=>verifyChild(home,"worker",state,route),{code:"ENOENT"});
+  provisionProfile(home,route);
   for(const role of roles){
-    verifyChild(home,role,state);
-    assert.throws(()=>verifyChild(home,role,{...state,model:{...state.model,provider:"openai"}}));
-    assert.throws(()=>verifyChild(home,role,{...state,thinkingLevel:"low"}));
+    verifyChild(home,role,state,route);
+    assert.throws(()=>verifyChild(home,role,{...state,model:{...state.model,provider:"openai"}},route));
+    assert.throws(()=>verifyChild(home,role,{...state,thinkingLevel:"low"},route));
+  }
+});
+
+test("control blocks provider commands and requires a matching child state",async t=>{
+  const {EventEmitter}=await import("node:events");
+  const {PassThrough}=await import("node:stream");
+  const {interceptControl}=await import("../scripts/bench-shell/delegated/runtime.mjs");
+  for(const type of ["prompt","steer","follow_up"]){
+    for(const order of ["missing","reply first","reply pending"]){
+      await t.test(type+" / "+order,async()=>{
+        const writes=[];
+        const child=new EventEmitter();
+        child.stdout=new PassThrough();
+        child.stdin={write:line=>{writes.push(JSON.parse(line));return true;}};
+        const outcome=Promise.withResolvers();
+        interceptControl(child,outcome);
+        const request={type:"get_state",id:"probe"};
+        const state={model:{id:"test"},thinkingLevel:"low"};
+        const reply=()=>child.stdout.write(JSON.stringify({type:"response",command:"get_state",
+          id:"probe",success:true,data:state})+"\n");
+        if(order!=="missing")child.stdin.write(JSON.stringify(request));
+        if(order==="reply first")reply();
+        child.stdin.write(JSON.stringify({type}));
+        if(order==="reply pending")reply();
+        if(order==="missing")await assert.rejects(outcome.promise,/before get_state/);
+        else assert.deepEqual(await outcome.promise,state);
+        assert.deepEqual(writes,order==="missing"?[]:[request]);
+        child.stdout.end();
+      });
+    }
   }
 });
