@@ -20,15 +20,42 @@ CodeGraph command and tool names refer to the pinned release. [CodeGraph 1.6.4 r
 - **Evidence:** `CO-CHANGED` labels repeated shared commits separately from static edges. `EXAMPLE` recommends a short canonical file for creation tasks. `graph_guard_diff` checks layer boundaries, project references and registered patterns.
 - **Baseline:** zero new runtime dependencies; Node 24; 125/125 engine tests passed in the activation PR. [Engine CI](https://github.com/Maicololiveras/Gentle-Graph/actions/runs/46307716163)
 
-## A/B/C results
+## A/B/C results on Windows
 
-**Pending execution on engine a691e39.** A is stock Shell, B adds CodeGraph, and C adds Gentle Graph. Each profile runs three independent rounds in ABC, BCA and CAB order. Failures stay in the report. Savings use only complete valid rounds within the same profile.
+The operator reported 18/18 valid sessions on an 8 GiB Windows PC. Both profiles used harness `dad34fc`, Gentle Graph `a691e39`, Gentle Shell `c9b59ea`, CodeGraph 1.6.4 and `openai-codex/gpt-6.2-sol` with high reasoning. A ran stock Shell, B added CodeGraph and C added Gentle Graph with zero external runtime dependencies. Each profile ran ABC, BCA and CAB. Savings compare sums across the three valid rounds within a profile: `100 × (baseline − C) / baseline`.
 
-| Profile | Valid rounds | C vs A tokens / time / USD | C vs B tokens / time / USD |
-| --- | --- | --- | --- |
-| Default · agent tool overlays | Pending | Pending | Pending |
-| Multilayer · Desktop RPC usage summary | Pending | Pending | Pending |
+| Profile and comparator | Valid rounds | Total tokens | Estimated USD | Total agent time | Time to first edit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default, C vs A | 3/3 | +8.71% | +3.31% | Unreported | Unreported |
+| Default, C vs B | 3/3 | +3.52% | +0.85% | Unreported | +14.51% |
+| Multilayer, C vs A | 3/3 | Higher | Higher | Longer | Later |
+| Multilayer, C vs B | 3/3 | Higher | Higher | Longer | Later |
 
-The multilayer task crosses the Desktop command transport, router, usage contract, bridge and owner-side status projection. The external verifier exercises these boundaries with a local owner fixture and checks runtime reuse of the shared status policy. Both profiles also run the pinned host TypeScript check. Retain the full per-arm report, including first-edit time, patch size, verifier status and direct/nested calls. C's raw telemetry and joined records distinguish engine boot time from work time and expose unmatched calls.
+Default measured an agent tool overlay change. The first-edit improvement against CodeGraph measures when editing started. End-to-end implementation time is a separate measurement.
 
-[Windows prerequisites and launcher](benchmarks.md#windows-abc-experiment)
+### Why multilayer exploration missed the dispatcher
+
+The Desktop RPC task crosses the transport, router, usage contract, bridge and owner-side status projection. The identifier `get_subscription_usage` is a protocol string. The production handler compares it at lines 125 and 131 of `lib/desktop-usage-service.ts`; the contract lists it in `lib/desktop-rpc-usage.ts`. The operator reported that test files occupied production recommendation slots and unrelated review-integration contracts appeared under `BOUNDARIES:`. Three code paths explain those results:
+
+- The guide splits the literal at underscores. When inspection finds no declared symbol by that name after its frontier search, JIT requests the entire known-file set and still returns symbol matches.
+- Guide candidate selection and module ranking admit tests into the three primary slots, reducing space for the handler and its contract.
+- Boundary selection accepts a single matching basename token, or the only eligible contract, and takes the first two before ranking their relevance.
+
+These mechanisms explain the missed guidance. The benchmark does not isolate how many tokens or milliseconds each mechanism contributed. [Pinned dispatcher](https://github.com/Gentleman-Programming/gentle-shell/blob/c9b59ea/lib/desktop-usage-service.ts#L124-L133) · [Deterministic follow-up #32](https://github.com/Maicololiveras/Gentle-Graph/issues/32)
+
+### Evidence
+
+The operator reported 10/10 telemetry records matched by call ID and temporary directories left by agents during the multilayer run. The two run manifests are pending attachment. On the original machine, locate the completed runs by their manifest fields:
+
+```powershell
+$root = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Gentle-Graph\benchmarks\abc-a691e39-c9b59ea'
+Get-ChildItem $root -Filter summary.json -Recurse | ForEach-Object {
+    $run = Get-Content $_.FullName -Raw | ConvertFrom-Json
+    if ($run.harnessSHA -eq 'dad34fcc8e9c484a005aaff14d2a74ff5070cb39' -and
+        $run.rows.Count -eq 9 -and $run.validRounds.Count -eq 3) {
+        [pscustomobject]@{ Profile = $run.profile; Path = $_.FullName; SHA256 = (Get-FileHash $_.FullName).Hash }
+    }
+}
+```
+
+Each manifest contains per-arm rows and the four consolidated metrics. The per-round C telemetry records identify matched calls, boot and work times, cache hits and worktrees. [Windows prerequisites and launcher](benchmarks.md#windows-abc-experiment)
