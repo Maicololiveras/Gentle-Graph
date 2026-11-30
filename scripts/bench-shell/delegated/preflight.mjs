@@ -9,7 +9,7 @@ export async function checkRoles({args,cwd,env,folder,engine,cli,access,job}){
     const probeEnv={...env,GENTLE_ABC_PROBE:"1",GENTLE_ABC_CONTROL_ROLE:role,GENTLE_ABC_ENGINE:engine};
     const code=await runPi(cli,[...args,"--mode","rpc","--no-session"],cwd,probeEnv,
       path.join(folder,"control-"+role+".log"),access,true,job);
-    assert.equal(code,0,role+" control failed");
+    if(code!==0)throw Error(role+" control failed: "+fs.readFileSync(path.join(folder,"control-"+role+".log"),"utf8").slice(-4000));
     const result=JSON.parse(fs.readFileSync(path.join(folder,"control-"+role+".json"),"utf8"));
     assert.equal(result.passed,true);
     verifyChild(env.GENTLE_PI_CONFIG_HOME,role,result.state);

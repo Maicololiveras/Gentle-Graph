@@ -65,7 +65,8 @@ async function dispatch(session){
   globalThis[Symbol.for("gentleGraph.childState")]=observation;
   const timer=setTimeout(()=>observation.reject(Error("Timed out waiting for "+role)),60000);
   try{
-    const args={agent:"gentle-ai-"+role,task:"Offline routing check",mode:"background"};
+    const task=role==="worker"?"Offline routing check\n\n## Allowed edit surfaces\n- README.md":"Offline routing check";
+    const args={agent:"gentle-ai-"+role,task,mode:"background"};
     const tools=session.agent.state.tools;
     const direct=tools.find(t=>t.name==="subagent_run");
     const tool=direct??tools.find(t=>t.name==="codemode");
@@ -73,6 +74,7 @@ async function dispatch(session){
     const params=direct?args:{code:"text(await tools.subagent_run("+JSON.stringify(args)+"))"};
     const reply=await tool.execute("control-dispatch-"+role,params);
     assert.ok(!reply.isError,JSON.stringify(reply.content));
+    console.log("Offline dispatch",JSON.stringify(reply.content));
     const state=await observation.promise;
     return {role,state:{model:{provider:state.model?.provider,id:state.model?.id},thinkingLevel:state.thinkingLevel},passed:true};
   }finally{clearTimeout(timer);}
