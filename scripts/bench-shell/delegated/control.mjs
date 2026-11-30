@@ -13,7 +13,11 @@ export async function installControlProbe(dist){
   outcome.promise.catch(()=>{});
   AgentSession.prototype.bindExtensions=async function(bindings){
     await bound.call(this,bindings);
-    try{outcome.resolve(await check(this));}catch(error){outcome.reject(error);}
+    if(process.env.GENTLE_PI_AGENTS_CHILD==="1"){
+      if(process.env.GENTLE_ABC_ARM==="C") await check(this);
+      return;
+    }
+    setImmediate(()=>dispatch(this).then(outcome.resolve,outcome.reject));
   };
 }
 async function check(session){
@@ -53,4 +57,23 @@ async function check(session){
     }
   }
   return {role,active,callable,mode:"offline-control",passed:true};
+}
+
+async function dispatch(session){
+  const role=process.env.GENTLE_ABC_CONTROL_ROLE;
+  const observation=Promise.withResolvers();
+  globalThis[Symbol.for("gentleGraph.childState")]=observation;
+  const timer=setTimeout(()=>observation.reject(Error("Timed out waiting for "+role)),60000);
+  try{
+    const args={agent:"gentle-ai-"+role,task:"Offline routing check",mode:"background"};
+    const tools=session.agent.state.tools;
+    const direct=tools.find(t=>t.name==="subagent_run");
+    const tool=direct??tools.find(t=>t.name==="codemode");
+    assert.ok(tool,"Missing subagent_run dispatch");
+    const params=direct?args:{code:"text(await tools.subagent_run("+JSON.stringify(args)+"))"};
+    const reply=await tool.execute("control-dispatch-"+role,params);
+    assert.ok(!reply.isError,JSON.stringify(reply.content));
+    const state=await observation.promise;
+    return {role,state:{model:{provider:state.model?.provider,id:state.model?.id},thinkingLevel:state.thinkingLevel},passed:true};
+  }finally{clearTimeout(timer);}
 }
