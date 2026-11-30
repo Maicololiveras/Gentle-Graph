@@ -25,6 +25,7 @@ interface WorkerReply {
 
 export interface QueryReply extends WorkerReply {
   scope?:string;
+  queueMs?: number;
   engineMs: number;
   bootMs: number;
   workMs: number;
@@ -37,7 +38,7 @@ interface Lane {
   stopping?: Promise<number>;
   closed?: boolean;
   idle?:NodeJS.Timeout;
-  pending: Map<string, Promise<QueryReply>>;
+  pending: Map<string, SharedQuery>;
 }
 
 const WORKER_BOOT_TIMEOUT_MS = 10_000;
@@ -45,8 +46,30 @@ const IMPACT_BUDGET_MS = 1500;
 let nextQueryId = 0;
 const lanes = new Map<string, Lane>();
 
-async function dispatch(lane: Lane, query: Query, requestedAt: number): Promise<QueryReply> {
+interface SharedQuery {
+  result: Promise<QueryReply>;
+  controller: AbortController;
+  consumers: number;
+}
+function subscribe(entry:SharedQuery, signal?:AbortSignal){
+  entry.consumers++;
+  if(!signal)return entry.result;
+  return new Promise<QueryReply>((resolve,reject)=>{
+    function done(){signal.removeEventListener("abort",abort);}
+    function abort(){
+      done();
+      if(--entry.consumers===0)entry.controller.abort();
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort",abort,{once:true});
+    entry.result.then(value=>{done();resolve(value);},error=>{done();reject(error);});
+  });
+}
+
+async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:AbortSignal): Promise<QueryReply> {
   await lane.stopping;
+  signal.throwIfAborted();
+  const queueMs=performance.now()-requestedAt;
   if (lane.closed) throw new Error("Graph session has ended");
   const cold = !lane.worker;
   const started=process.env.GENTLE_GRAPH_PROFILE==="1"?performance.now():undefined;
@@ -106,10 +129,11 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number): Promise<
 
     function complete(reply: WorkerReply) {
       const end = performance.now();
-      resolve({...reply, ...(query.scope?{scope:query.scope}:{}), engineMs:end - requestedAt, bootMs, workMs:end - workStarted});
+      resolve({...reply, ...(query.scope?{scope:query.scope}:{}), engineMs:end - requestedAt, queueMs, bootMs, workMs:end - workStarted});
     }
 
     function finish() {
+      signal.removeEventListener("abort",abort);
       clearTimeout(bootTimer);
       clearTimeout(workTimer);
       worker.off("message", message);
@@ -151,6 +175,8 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number): Promise<
       else complete(reply.result);
     }
 
+    function abort(){retire();reject(signal.reason);}
+    signal.addEventListener("abort",abort,{once:true});
     worker.ref();
     worker.on("message", message);
     worker.once("exit", exit);
@@ -171,7 +197,8 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number): Promise<
   });
 }
 
-export function sessionQueryDetails(input: Query): Promise<QueryReply> {
+export function sessionQueryDetails(input: Query, signal?:AbortSignal): Promise<QueryReply> {
+  if(signal?.aborted)return Promise.reject(signal.reason);
   const query = {...input, root: path.resolve(input.root)};
   let lane = lanes.get(query.root);
   if (!lane) {
@@ -182,13 +209,15 @@ export function sessionQueryDetails(input: Query): Promise<QueryReply> {
   lanes.delete(query.root);lanes.set(query.root,lane);
   const key = JSON.stringify(query);
   const active = lane.pending.get(key);
-  if (active) return active;
+  if (active && !active.controller.signal.aborted) return subscribe(active,signal);
   const requestedAt = performance.now();
-  const result = lane.tail.catch(() => {}).then(() => dispatch(lane, query, requestedAt));
-  lane.pending.set(key, result);
+  const controller=new AbortController();
+  const result = lane.tail.catch(() => {}).then(() => dispatch(lane, query, requestedAt,controller.signal));
+  const entry={result,controller,consumers:0};
+  lane.pending.set(key, entry);
   lane.tail = result;
   const cleanup = () => {
-    lane.pending.delete(key);
+    if(lane.pending.get(key)===entry)lane.pending.delete(key);
     if(lane.pending.size || lane.closed)return;
     const release=(root:string,entry:Lane)=>{
       if(lanes.get(root)!==entry || entry.pending.size)return;
@@ -201,7 +230,7 @@ export function sessionQueryDetails(input: Query): Promise<QueryReply> {
     }
   };
   result.then(cleanup, cleanup);
-  return result;
+  return subscribe(entry,signal);
 }
 
 export async function closeQuerySessions() {

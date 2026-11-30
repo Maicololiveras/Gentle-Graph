@@ -100,7 +100,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 				includeSnippets?: boolean;
 			};
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			const result=await timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets}));
+			const result=await timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets},_signal));
       if(process.env.GENTLE_PI_AGENTS_CHILD==="1"){
         const {packEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
         const block=packEvidence(root,result.content[0].text);
@@ -123,7 +123,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 				projectRoot?: string;
 			};
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			return timedQuery(_toolCallId, "graph_inspect", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"inspect",term:symbol,root, depth}));
+			return timedQuery(_toolCallId, "graph_inspect", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"inspect",term:symbol,root, depth},_signal));
 		},
 	});
 
@@ -136,7 +136,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const { target, scope, projectRoot } = params as { target: string; scope?:string; projectRoot?: string };
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			return timedQuery(_toolCallId, "graph_impact", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"impact",term:target,scope,root}));
+			return timedQuery(_toolCallId, "graph_impact", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"impact",term:target,scope,root},_signal));
 		},
 	});
 
