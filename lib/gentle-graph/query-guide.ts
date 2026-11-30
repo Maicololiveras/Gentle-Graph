@@ -1,4 +1,4 @@
-import {protocolLiteral} from "./protocol-name.ts";
+import {protocolLiterals} from "./protocol-name.ts";
 import { literalSites, containingSymbol} from "./protocol-literal.ts";
 import {gitGrepFilesSync,GitScopeError} from "./git-scope.ts";
 import {coChanged} from "./history.ts";
@@ -67,25 +67,21 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   let index = scope.index;
   let sqlGuide=false;
   const words = tokenizeIntent(intent);
-  const literal = protocolLiteral(intent);
-  const findSites = (term:string) => {
+  const literals = protocolLiterals(intent);
+  const findSites = (terms:string[]) => {
+    if(!terms.length)return [];
     let hits: string[] | null = null;
-    try { hits = gitGrepFilesSync(resolved,term,Infinity); }
+    try { hits = gitGrepFilesSync(resolved,terms,Infinity); }
     catch (error) { if (!(error instanceof GitScopeError)) throw error; }
-    const files = hits ?? Object.keys(scope.index.files);
-    return literalSites(resolved,files.filter(f=>scope.paths.has(f)),term);
+    const files = (hits ?? Object.keys(scope.index.files)).filter(f=>scope.paths.has(f));
+    return terms.flatMap(term=>literalSites(resolved,files,term));
   };
-  let matchedLiteral = literal;
-  let sites = literal ? findSites(literal) : [];
-  // A requested new operation can extend an existing protocol family. Only
-  // promote the parent when its exact quoted value has real dispatch evidence.
-  if (literal && !sites.length && literal.split("_").length >= 4) {
-    const parent = findSites(literal.slice(0,literal.lastIndexOf("_")));
-    if (parent.some(site=>site.weight===4)) {
-      sites = parent;
-      matchedLiteral = literal.slice(0,literal.lastIndexOf("_"));
-    }
-  }
+  const sites = findSites(literals);
+  const parents = literals.filter(term=>term.split("_").length>=4 && !sites.some(site=>site.literal===term))
+    .map(term=>term.slice(0,term.lastIndexOf("_")));
+  const relatives=findSites([...new Set(parents)]);
+  for(const site of relatives)if(relatives.some(s=>s.literal===site.literal && s.weight===4))sites.push(site);
+  sites.sort((a,b)=>b.weight-a.weight);
   const priorities = new Map<string,number>();
   for(const site of sites) if(site.weight>=3 && !priorities.has(site.file))
     priorities.set(site.file,site.weight*(words.length+1)*10);
@@ -195,11 +191,11 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const site=sites.find(s=>s.file===module.file);
     const symbol=site ? containingSymbol(node.symbols,site.line) : operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
     if (!symbol) {
-      if(site) module.coordinate = matchedLiteral+" L"+site.line+"-"+site.line;
+      if(site) module.coordinate = site.literal+" L"+site.line+"-"+site.line;
       module.associatedTest=testByStem.get(path.posix.parse(module.file).name);
       continue;
     }
-    module.coordinate=symbol.name+" L"+symbol.line+"-"+symbol.endLine + (site ? " "+matchedLiteral+" @"+site.line : "");
+    module.coordinate=symbol.name+" L"+symbol.line+"-"+symbol.endLine + (site ? " "+site.literal+" @"+site.line : "");
     const short=symbol.name.split(/::|\./).at(-1);
     const callers=lookup.callersByName.get(symbol.name)??(lookup.symbolByName.get(short)?.length===1?lookup.callersByName.get(short):[])??[];
     const caller=callers.find(s=>s.file===entry?.path && s.file!==module.file) ?? callers.find(s=>s.file!==module.file);
