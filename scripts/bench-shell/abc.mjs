@@ -1,3 +1,4 @@
+import {replayGuides,transcriptEvents} from "./guide-replay.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -205,6 +206,8 @@ export async function runABC(argv){
         ...metric.totals,tools,nested,telemetry,searches:events.filter(v=>v.search||["grep","rg","find"].includes(v.tool)).length,
         graphUsed:Object.keys(tools).some(arm==="B"?isCG:isGG),setupMs:e.setupMs,codegraphBefore:e.initialized,codegraphAfter:initializedAfter,
         models:[...metric.models],thinking:state?.thinking};
+      const navigation=path.join(folder,"navigation.jsonl");
+      row.guideReplay=replayGuides(fs.existsSync(navigation)?fs.readFileSync(navigation,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):transcriptEvents(e.sessions),start);
       row.valid=false;
       manifest.rows.push(row);
       save(path.join(folder,"results.json"),row);
