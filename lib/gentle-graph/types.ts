@@ -91,6 +91,7 @@ export interface SymbolRef {
 }
 
 export interface InspectResult {
+  literalReference?: {name:string; line:number};
   implementations?: SymbolRef[];
   alternatives?: string[];
   evidence?: (SourceSite & { file: string; via?: string[] })[];

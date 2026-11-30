@@ -67,6 +67,10 @@ export function isIndexableFile(file: string) {
 export function isTestFile(file: string) {
   return metadata(file)?.test?.test(file) ?? false;
 }
+export function guideTest(file: string) {
+  return isTestFile(file) || /(?:^|\/)(?:tests?|__tests__)\//i.test(file);
+}
+
 export function parseSourceFile(root: string, file: string, content: string, preview = false) {
   const adapter = adapterFor(file);
   if (!adapter) throw new Error("Unsupported language: " + file);

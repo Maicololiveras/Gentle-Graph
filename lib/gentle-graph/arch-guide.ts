@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { resolveImport } from "./languages/registry.ts";
+import { guideTest, resolveImport } from "./languages/registry.ts";
 import { loadArchGuide, updateArchGuide } from "./store.ts";
 import type { GraphIndex, GuideRecommendation, ModuleRecommendation, PatternEntry } from "./types.ts";
 
 const STOP_WORDS = new Set([
   "para", "como", "con", "los", "las", "una", "uno", "del", "que", "por", "sin",
-  "the", "and", "for", "with", "from", "into", "that", "this", "add", "new", "use"
+  "the", "and", "for", "with", "from", "into", "that", "this", "add", "new", "use",
+  "get", "set", "run", "has", "find", "locate", "exact", "only", "test", "tests"
 ]);
 
 /**
@@ -54,8 +55,13 @@ function findRelevantDocs(projectRoot: string, tokens: string[]): string[] {
   }).filter(row=>row.matches>0).sort((a,b)=>b.matches-a.matches || a.doc.localeCompare(b.doc)).slice(0,2).map(row=>row.doc);
 }
 
-export function rankModules(index: GraphIndex, tokens: string[], limit: number): ModuleRecommendation[] {
+export function testsOnly(intent: string) {
+  return /\b(?:only\s+(?:the\s+)?tests?|tests?\s+only|solo\s+(?:las?\s+)?pruebas?)\b/i.test(intent);
+}
+
+export function rankModules(index: GraphIndex, tokens: string[], limit: number, onlyTests = false, priorities = new Map<string, number>()): ModuleRecommendation[] {
   const ranked: ModuleRecommendation[] = Object.values(index.files)
+    .filter(file => guideTest(file.path) === onlyTests)
     .map((fileNode) => {
       const pathLower = fileNode.path.toLowerCase();
       const symbolText = fileNode.symbols
@@ -63,7 +69,7 @@ export function rankModules(index: GraphIndex, tokens: string[], limit: number):
         .join(" ")
         .toLowerCase();
 
-      let score = 0;
+      let score = priorities.get(fileNode.path) ?? Number(onlyTests && !tokens.length);
       for (const tok of tokens) {
         if (pathLower.includes(tok)) score += 4;
         if (fileNode.exports.some((e) => e.toLowerCase().includes(tok))) score += 3;
@@ -140,10 +146,11 @@ export function recommendPath(
   index: GraphIndex,
   intent: string,
   limit = 5,
-  guide = loadArchGuide(projectRoot)
+  guide = loadArchGuide(projectRoot),
+  priorities?: Map<string, number>
 ): GuideRecommendation {
   const tokens = tokenizeIntent(intent);
-  const scoredModules = rankModules(index, tokens, limit);
+  const scoredModules = rankModules(index, tokens, limit, testsOnly(intent), priorities);
   const matchingPatterns = guide.patterns.filter((p) => {
     if (p.stale) return false;
     const blob = `${p.domain} ${p.entry} ${p.guidance} ${p.files.join(" ")}`.toLowerCase();

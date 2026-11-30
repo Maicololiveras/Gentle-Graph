@@ -222,10 +222,11 @@ export function gitDirtyFilesSync(root:string,untracked?:string[]):string[]|null
     .map(file=>file.slice(layout.prefix.length)).concat(untracked??[]).filter(isIndexableFile);
 }
 
-export function gitGrepFilesSync(root:string,literal:string|string[],maxFiles=80,timeout=4000):string[]|null{
+export function gitGrepFilesSync(root:string,literal:string|string[],maxFiles=80,timeout=4000,ignoreCase=false):string[]|null{
   const terms=typeof literal==="string"?[literal]:literal;
   if(!terms.length)return [];
-  const rows=gitTextSync(root,grepArgs,terms.join("\n")+"\n",timeout);
+  const args=ignoreCase ? ["grep","-i",...grepArgs.slice(1)] : grepArgs;
+  const rows=gitTextSync(root,args,terms.join("\n")+"\n",timeout);
   return rows?.split("\0").filter(isIndexableFile).slice(0,maxFiles)??null;
 }
 

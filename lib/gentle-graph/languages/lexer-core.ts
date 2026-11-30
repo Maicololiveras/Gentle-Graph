@@ -1,7 +1,7 @@
 import type { CodeSymbol, SymbolKind } from "../types.ts";
 import type { ParsedFile } from "./types.ts";
 
-export function stripCommentsAndStrings(text: string, style: string): string {
+export function stripCommentsAndStrings(text: string, style: string, onString?: (start: number, end: number) => void): string {
   const python = style === "python";
   let i = 0;
   const parts: string[] = [];
@@ -26,6 +26,7 @@ export function stripCommentsAndStrings(text: string, style: string): string {
         const raw = verbatim || (style === "go" && c.charCodeAt(0) === 96);
         i += !raw && text[i] === "\\" ? 2 : 1;
       }
+      onString?.(offset, i);
     } else { i++; continue; }
     parts.push(text.slice(start, offset), text.slice(offset, i).replace(/[^\r\n]/g, " "));
     start = i;

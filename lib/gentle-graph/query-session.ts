@@ -1,3 +1,4 @@
+import { protocolLiteral } from "./protocol-name.ts";
 import path from "node:path";
 import {existsSync} from "node:fs";
 import { MessageChannel, Worker } from "node:worker_threads";
@@ -51,7 +52,7 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number): Promise<
   const started=process.env.GENTLE_GRAPH_PROFILE==="1"?performance.now():undefined;
   function startWorker() {
     const data = {...query, profileStart:started};
-    if (process.platform !== "win32" || query.kind !== "inspect" ||
+    if (process.platform !== "win32" || query.kind !== "inspect" || protocolLiteral(query.term) === query.term ||
         process.env.GENTLE_GRAPH_DISABLE_TOOLCHAINS === "1" || !existsSync(path.join(query.root,"tsconfig.json"))) {
       return new Worker(new URL("./query-worker.ts", import.meta.url), {workerData:data});
     }
