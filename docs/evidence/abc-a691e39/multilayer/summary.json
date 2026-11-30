@@ -1,0 +1,517 @@
+{
+  "out": "$BENCHMARKS\\2026-11-29T21-10-50-863Z-MucGxG",
+  "profile": "multilayer",
+  "graphSHA": "a691e390304e5860914f478ba59a160bb79cb211",
+  "shellSHA": "c9b59eab57a56224c76b99e1caa9bb94cb113dc8",
+  "harnessSHA": "dad34fcc8e9c484a005aaff14d2a74ff5070cb39",
+  "model": "openai-codex/gpt-6.2-sol",
+  "thinking": "high",
+  "os": "Windows 11 Home Single Language 10.0.26300 x64",
+  "node": "v24.13.1",
+  "pi": "1.6.0",
+  "piPackage": ".bench-tools\\gentle-shell-c9b59ea\\node_modules\\@earendil-works\\pi-coding-agent",
+  "piBin": ".bench-tools\\gentle-shell-c9b59ea\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js",
+  "piRuntime": ".bench-tools\\gentle-shell-c9b59ea\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js",
+  "modules": ".bench-tools\\gentle-shell-c9b59ea\\node_modules",
+  "typescript": "5.9.3",
+  "codegraph": "1.6.4",
+  "binary": ".bench-tools\\codegraph-1.6.4\\node_modules\\.bin\\codegraph.cmd",
+  "orders": [
+    "ABC",
+    "BCA",
+    "CAB"
+  ],
+  "arms": {
+    "A": "gs-base",
+    "B": "gs-codegraph",
+    "C": "gs-gentle-graph"
+  },
+  "rows": [
+    {
+      "round": 1,
+      "arm": "A",
+      "folder": "r1-gs-base",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 275843.3537,
+      "firstEditMs": 64911,
+      "patchBytes": 26170,
+      "turns": 25,
+      "tokens": 1231276,
+      "input": 69696,
+      "output": 8044,
+      "cacheRead": 1153536,
+      "cacheWrite": 0,
+      "costUSD": 0.3351856,
+      "tools": {
+        "read": 15,
+        "bash": 12,
+        "edit": 5,
+        "grep": 1,
+        "bash_background": 4,
+        "gentle_review": 1
+      },
+      "nested": {},
+      "searches": 7,
+      "graphUsed": false,
+      "setupMs": 18708.785500000013,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    },
+    {
+      "round": 1,
+      "arm": "B",
+      "folder": "r1-gs-codegraph",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 310929.5002,
+      "firstEditMs": 94584,
+      "patchBytes": 33958,
+      "turns": 28,
+      "tokens": 1241152,
+      "input": 63874,
+      "output": 8126,
+      "cacheRead": 1169152,
+      "cacheWrite": 0,
+      "costUSD": 0.3259232,
+      "tools": {
+        "mcp__codegraph__codegraph_explore": 2,
+        "grep": 4,
+        "bash": 8,
+        "read": 16,
+        "edit": 6,
+        "bash_background": 5,
+        "gentle_review": 1
+      },
+      "nested": {},
+      "searches": 5,
+      "graphUsed": true,
+      "setupMs": 18224.4216,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    },
+    {
+      "round": 1,
+      "arm": "C",
+      "folder": "r1-gs-gentle-graph",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 357080.8783,
+      "firstEditMs": 92572,
+      "patchBytes": 27584,
+      "turns": 26,
+      "tokens": 1189880,
+      "input": 91321,
+      "output": 8383,
+      "cacheRead": 1090176,
+      "cacheWrite": 0,
+      "costUSD": 0.37548960000000003,
+      "tools": {
+        "graph_guide": 2,
+        "grep": 3,
+        "read": 20,
+        "bash": 10,
+        "edit": 6,
+        "bash_background": 4,
+        "gentle_review": 2
+      },
+      "nested": {},
+      "telemetry": {
+        "calls": [
+          {
+            "sessionId": "01a22938-4872-701e-9e18-c673e18a85e4",
+            "callId": "call_a355f97dba954d9d97793a9ae7823a6d|fc_0716449ed7443be7016b0c99b42b7887d1afa9819a9fef5a16",
+            "tool": "graph_guide",
+            "viaCodemode": false,
+            "bootMs": 297.4911000000011,
+            "workMs": 109.91850000000159,
+            "cacheHit": false,
+            "worktreeRoot": "gentle-abc-grUmQd/r1-gs-gentle-graph",
+            "linked": true
+          },
+          {
+            "sessionId": "01a22938-4872-701e-9e18-c673e18a85e4",
+            "callId": "call_6152cd503d5448e4815b2dd7276d86eb|fc_0716449ed7443be7016b0c99b6ca7887d19e38816b8cb58a68",
+            "tool": "graph_guide",
+            "viaCodemode": false,
+            "bootMs": 0,
+            "workMs": 3897.901,
+            "cacheHit": false,
+            "worktreeRoot": "gentle-abc-grUmQd/r1-gs-gentle-graph",
+            "linked": true
+          }
+        ],
+        "missing": 0,
+        "malformed": 0
+      },
+      "searches": 7,
+      "graphUsed": true,
+      "setupMs": 16294.814700000017,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    },
+    {
+      "round": 2,
+      "arm": "B",
+      "folder": "r2-gs-codegraph",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 324821.39950000006,
+      "firstEditMs": 83655,
+      "patchBytes": 12070809,
+      "turns": 22,
+      "tokens": 968443,
+      "input": 63349,
+      "output": 8582,
+      "cacheRead": 896512,
+      "cacheWrite": 0,
+      "costUSD": 0.3021692,
+      "tools": {
+        "mcp__codegraph__codegraph_explore": 2,
+        "bash": 10,
+        "read": 12,
+        "edit": 6,
+        "bash_background": 4,
+        "gentle_review": 1
+      },
+      "nested": {},
+      "searches": 4,
+      "graphUsed": true,
+      "setupMs": 17344.663699999976,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    },
+    {
+      "round": 2,
+      "arm": "C",
+      "folder": "r2-gs-gentle-graph",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 534924.6790000002,
+      "firstEditMs": 125401,
+      "patchBytes": 80549,
+      "turns": 41,
+      "tokens": 2147089,
+      "input": 75984,
+      "output": 14017,
+      "cacheRead": 2057088,
+      "cacheWrite": 0,
+      "costUSD": 0.4978468000000001,
+      "tools": {
+        "graph_guide": 1,
+        "graph_inspect": 1,
+        "grep": 7,
+        "read": 20,
+        "bash": 18,
+        "edit": 7,
+        "bash_background": 3,
+        "gentle_review": 2,
+        "write": 1
+      },
+      "nested": {},
+      "telemetry": {
+        "calls": [
+          {
+            "sessionId": "01a22945-165f-71ca-866b-0e94da5ce599",
+            "callId": "call_cfed4086f26742688e1b78f7c450bc2e|fc_0b537950e24823ea016b0c9cfcc05487d18e026767b3ed599d",
+            "tool": "graph_guide",
+            "viaCodemode": false,
+            "bootMs": 258.8174999999992,
+            "workMs": 103.39199999999983,
+            "cacheHit": false,
+            "worktreeRoot": "gentle-abc-grUmQd/r2-gs-gentle-graph",
+            "linked": true
+          },
+          {
+            "sessionId": "01a22945-165f-71ca-866b-0e94da5ce599",
+            "callId": "call_47e8b1f02d1c4db9a64ad1cd89c99242|fc_0b537950e24823ea016b0c9cff037087d1986e25bc551fc836",
+            "tool": "graph_inspect",
+            "viaCodemode": false,
+            "bootMs": 0,
+            "workMs": 3232.7932,
+            "cacheHit": false,
+            "worktreeRoot": "gentle-abc-grUmQd/r2-gs-gentle-graph",
+            "linked": true
+          }
+        ],
+        "missing": 0,
+        "malformed": 0
+      },
+      "searches": 11,
+      "graphUsed": true,
+      "setupMs": 17414.753200000036,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    },
+    {
+      "round": 2,
+      "arm": "A",
+      "folder": "r2-gs-base",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 233353.73460000008,
+      "firstEditMs": 78216,
+      "patchBytes": 27495,
+      "turns": 18,
+      "tokens": 760519,
+      "input": 55152,
+      "output": 7639,
+      "cacheRead": 697728,
+      "cacheWrite": 0,
+      "costUSD": 0.25646680000000005,
+      "tools": {
+        "bash": 12,
+        "read": 12,
+        "edit": 5,
+        "bash_background": 2,
+        "gentle_review": 1
+      },
+      "nested": {},
+      "searches": 6,
+      "graphUsed": false,
+      "setupMs": 18252.768899999966,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    },
+    {
+      "round": 3,
+      "arm": "C",
+      "folder": "r3-gs-gentle-graph",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 427622.1732999999,
+      "firstEditMs": 101450,
+      "patchBytes": 8276597,
+      "turns": 30,
+      "tokens": 1565782,
+      "input": 71811,
+      "output": 10579,
+      "cacheRead": 1483392,
+      "cacheWrite": 0,
+      "costUSD": 0.3977512,
+      "tools": {
+        "graph_guide": 1,
+        "grep": 7,
+        "read": 18,
+        "bash": 10,
+        "edit": 7,
+        "bash_background": 5,
+        "gentle_review": 1,
+        "job_list": 1
+      },
+      "nested": {},
+      "telemetry": {
+        "calls": [
+          {
+            "sessionId": "01a22952-7e23-71cb-8221-d1e303672efd",
+            "callId": "call_95afa2a592754e8b993860fcdcfd9098|fc_0bb105a1b14e5e31016b0ca06a674c87d197574921bd240d2c",
+            "tool": "graph_guide",
+            "viaCodemode": false,
+            "bootMs": 347.0035000000007,
+            "workMs": 151.51610000000073,
+            "cacheHit": false,
+            "worktreeRoot": "gentle-abc-grUmQd/r3-gs-gentle-graph",
+            "linked": true
+          }
+        ],
+        "missing": 0,
+        "malformed": 0
+      },
+      "searches": 8,
+      "graphUsed": true,
+      "setupMs": 15778.213899999973,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    },
+    {
+      "round": 3,
+      "arm": "A",
+      "folder": "r3-gs-base",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 282050.85189999966,
+      "firstEditMs": 69967,
+      "patchBytes": 34615,
+      "turns": 24,
+      "tokens": 1134578,
+      "input": 64891,
+      "output": 9335,
+      "cacheRead": 1060352,
+      "cacheWrite": 0,
+      "costUSD": 0.32916720000000005,
+      "tools": {
+        "bash": 12,
+        "read": 11,
+        "edit": 9,
+        "bash_background": 1,
+        "gentle_review": 1
+      },
+      "nested": {},
+      "searches": 6,
+      "graphUsed": false,
+      "setupMs": 15764.685599999968,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    },
+    {
+      "round": 3,
+      "arm": "B",
+      "folder": "r3-gs-codegraph",
+      "tests": 0,
+      "typecheck": 0,
+      "agentExit": 0,
+      "elapsedMs": 219121.29740000004,
+      "firstEditMs": 84068,
+      "patchBytes": 28527,
+      "turns": 18,
+      "tokens": 766888,
+      "input": 59252,
+      "output": 7092,
+      "cacheRead": 700544,
+      "cacheWrite": 0,
+      "costUSD": 0.25947840000000005,
+      "tools": {
+        "mcp__codegraph__codegraph_explore": 2,
+        "bash": 9,
+        "read": 14,
+        "grep": 2,
+        "edit": 6,
+        "bash_background": 3,
+        "gentle_review": 1
+      },
+      "nested": {},
+      "searches": 6,
+      "graphUsed": true,
+      "setupMs": 17235.741700000013,
+      "codegraphBefore": false,
+      "codegraphAfter": false,
+      "models": [
+        "openai-codex/gpt-6.2-sol"
+      ],
+      "thinking": "high",
+      "valid": true
+    }
+  ],
+  "preflight": "passed",
+  "probeOnlyCredentials": false,
+  "preflightCount": 9,
+  "validRounds": [
+    1,
+    2,
+    3
+  ],
+  "consolidated": {
+    "tokens": {
+      "A": {
+        "sum": 3126373,
+        "average": 1042124.3333333334
+      },
+      "B": {
+        "sum": 2976483,
+        "average": 992161
+      },
+      "C": {
+        "sum": 4902751,
+        "average": 1634250.3333333333
+      },
+      "CvsA": -56.81913194618812,
+      "CvsB": -64.7162439698127
+    },
+    "costUSD": {
+      "A": {
+        "sum": 0.9208196000000002,
+        "average": 0.3069398666666667
+      },
+      "B": {
+        "sum": 0.8875708000000002,
+        "average": 0.2958569333333334
+      },
+      "C": {
+        "sum": 1.2710876000000002,
+        "average": 0.42369586666666675
+      },
+      "CvsA": -38.038721156673894,
+      "CvsB": -43.20971352369861
+    },
+    "elapsedMs": {
+      "A": {
+        "sum": 791247.9401999997,
+        "average": 263749.3133999999
+      },
+      "B": {
+        "sum": 854872.1971000001,
+        "average": 284957.39903333335
+      },
+      "C": {
+        "sum": 1319627.7306000001,
+        "average": 439875.91020000004
+      },
+      "CvsA": -66.77803044472313,
+      "CvsB": -54.36549873496874
+    },
+    "firstEditMs": {
+      "A": {
+        "sum": 213094,
+        "average": 71031.33333333333
+      },
+      "B": {
+        "sum": 262307,
+        "average": 87435.66666666667
+      },
+      "C": {
+        "sum": 319423,
+        "average": 106474.33333333333
+      },
+      "CvsA": -49.89769772964044,
+      "CvsB": -21.77448562180956
+    }
+  }
+}
