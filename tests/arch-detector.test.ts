@@ -57,12 +57,12 @@ it("recommends a matching vertical slice and respects a manual architecture cont
   const guidance = graphGuide("agregar ordenes",opts);
   assert.match(guidance.architecture!,/Vertical Slice.*CQRS/);
   assert.match(guidance.suggestedPath[0],/Features\/Orders/);
-  fs.mkdirSync(path.join(opts.projectRoot,"contracts"));
-  fs.writeFileSync(path.join(opts.projectRoot,"contracts","placement.md"),"Los casos de uso nuevos van en Application.");
+  fs.mkdirSync(path.join(opts.projectRoot,"contracts","order"),{recursive:true});
+  fs.writeFileSync(path.join(opts.projectRoot,"contracts","order","placement.md"),"Los casos de uso nuevos van en Application.");
   clearMemoryCache(opts.projectRoot);
   const manual = graphGuide("agregar ordenes",opts);
   assert.equal(manual.slice,undefined);
-  assert.match(formatGuide(manual),/contracts\/placement.md/);
+  assert.match(formatGuide(manual),/contracts\/order\/placement.md/);
 });
 
 it("detects web, Python, Go, Rust and hexagonal layouts from scoped evidence", t => {

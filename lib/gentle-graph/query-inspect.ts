@@ -1,4 +1,6 @@
-import {GitScopeError} from "./git-scope.ts";
+import {protocolLiteral} from "./protocol-name.ts";
+import {literalSites,containingSymbol} from "./protocol-literal.ts";
+import {gitGrepFilesSync,GitScopeError} from "./git-scope.ts";
 import path from "node:path";
 import { queryLookup,loadArchGuide,symbolNames } from "./store.ts";
 import { isTestFile,resolveImport } from "./languages/registry.ts";
@@ -21,10 +23,33 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
   const { index } = scope;
   const search = searchFrontier(resolved, scope);
   const name = symbolQuery.split("#").at(-1) ?? symbolQuery;
-  yield* search([name]);
-  if (scope.mode === "jit" && !queryLookup(index).symbolByName.has(name)) {
-    // Partial and case-insensitive matches may occur in the path alone.
-    indexSpecificFiles(resolved, scope.knownFiles, { index:scope.index, paths: scope.paths });
+  if (protocolLiteral(symbolQuery) === symbolQuery) {
+    const candidates = scope.mode === "jit" ? yield [name] : Object.keys(index.files);
+    const identifiers = new Set<string>();
+    const sites = literalSites(resolved, candidates ?? Object.keys(index.files), name, identifiers);
+    // Parse actual identifiers fully so a declared snake_case function keeps
+    // normal symbol semantics. Quoted-only references need just lexical ranges.
+    indexSpecificFiles(resolved,identifiers,{index,paths:scope.paths});
+    if (!queryLookup(index).symbolByName.has(name) && sites.length) {
+      const references: InspectResult[] = [];
+      for (const site of sites) {
+        indexSpecificFiles(resolved,[site.file],{index,paths:scope.paths,preview:true});
+        const symbol = containingSymbol(index.files[site.file]?.symbols ?? [],site.line);
+        if (!symbol) continue;
+        references.push({symbol,literalReference:{name,line:site.line},snippet:"",callers:[],callees:[]});
+        if(references.length>=Math.min(3,maxMatches))break;
+      }
+      if(references.length)return references;
+    }
+  } else {
+    yield* search([name]);
+    if (scope.mode === "jit" && name && !queryLookup(index).symbolByName.has(name)) {
+      // Partial queries can match a mixed-case declaration or only its path.
+      const lower = symbolQuery.toLowerCase();
+      const files = new Set(scope.knownFiles.filter(file=>file.toLowerCase().includes(lower)));
+      for (const file of gitGrepFilesSync(resolved,name,Infinity,4000,true) ?? []) files.add(file);
+      indexSpecificFiles(resolved,files,{index,paths:scope.paths});
+    }
   }
   // A receiver may be a local instance of a directly imported class.
   if(scope.mode==="jit"){

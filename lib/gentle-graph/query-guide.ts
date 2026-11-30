@@ -1,13 +1,16 @@
+import {protocolLiteral} from "./protocol-name.ts";
+import { literalSites, containingSymbol} from "./protocol-literal.ts";
+import {gitGrepFilesSync,GitScopeError} from "./git-scope.ts";
 import {coChanged} from "./history.ts";
 import {existingBackend,sqliteBackend} from "./sqlite-backend.ts";
 import path from "node:path";
 import fs from "node:fs";
 import { detectArchitecture,type ArchitectureCache } from "./arch-detector.ts";
-import { rankModules, recommendPath, tokenizeIntent, isFixturePath } from "./arch-guide.ts";
+import { rankModules, recommendPath, tokenizeIntent, isFixturePath, testsOnly } from "./arch-guide.ts";
 import {runSync} from "./query-shared.ts";
 import { inspectSteps } from "./query-inspect.ts";
 import { getLookup,loadArchGuide,searchIndexedFiles,saveGraphIndex } from "./store.ts";
-import { isTestFile,resolveImport } from "./languages/registry.ts";
+import { guideTest,isTestFile,resolveImport } from "./languages/registry.ts";
 import { indexSpecificFiles, listWorkspaceFiles, syncGraphIndex } from "./indexer.ts";
 import type { GuideRecommendation, CodeSymbol, GraphIndex, FileNode } from "./types.ts";
 /**
@@ -22,25 +25,27 @@ export function graphGuide(
   return guideFromScope(intent,options,resolved,syncGraphIndex(resolved,{scope:options.scope,guidePreview:!options.includeSnippets}));
 }
 const normalizedInventories=new WeakMap<string[],string[]>();
-function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>){
+function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>, onlyTests:boolean, priorities = new Map<string,number>()){
+    if (onlyTests && !words.length) words=["test"];
     const tokens = words.includes("configuration") ? [...words, "config"] : words;
     const ranked: { file: string; score: number }[] = [];
-    const pathOnly = !matches.size && !referenced.size && !dirty.size;
+    const pathOnly = !priorities.size && !matches.size && !referenced.size && !dirty.size;
     let names=normalizedInventories.get(files);
     if(!names){names=files.map(file=>file.toLowerCase());normalizedInventories.set(files,names);}
     // Every hit has the same score in this case. The general loop would
     // walk the rest of a large inventory even after its stable top 15 is full.
     if(pathOnly && tokens.length===1){
       for(let i=0;i<files.length && ranked.length<15;i++){
-        if(names[i].includes(tokens[0]))ranked.push({file:files[i],score:4});
+        if(names[i].includes(tokens[0]) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
       }
       return ranked;
     }
     for (let i=0;i<files.length;i++) {
       const file=files[i],name=names[i];
-      let score = Number(matches.has(file))*4 + Number(referenced.size > 0 && referenced.has(file)) + Number(dirty.size > 0 && dirty.has(file));
+      let score = (priorities.get(file) ?? 0) + Number(matches.has(file))*4 + Number(referenced.size > 0 && referenced.has(file)) + Number(dirty.size > 0 && dirty.has(file));
       for (const token of tokens) if (name.includes(token)) score += 4;
       if (!score || (ranked.length === 15 && score <= ranked[14].score)) continue;
+      if(guideTest(file)!==onlyTests)continue;
       const pos = ranked.findIndex(item => item.score < score);
       ranked.splice(pos < 0 ? ranked.length : pos, 0, { file, score });
       if (ranked.length > 15) ranked.pop();
@@ -53,7 +58,7 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
 export function previewTrackedGuide(root:string,intent:string,tracked:string[]){
   const {knownFiles}=listWorkspaceFiles(root,{files:tracked,untracked:[]});
   if(knownFiles.length<=500)return;
-  const ranked=rankGuidePaths(knownFiles,tokenizeIntent(intent),new Set(),new Set(),new Set());
+  const ranked=rankGuidePaths(knownFiles,tokenizeIntent(intent),new Set(),new Set(),new Set(),testsOnly(intent));
   const index:GraphIndex={projectRoot:root,version:1,updatedAt:"",files:Object.create(null)};
   indexSpecificFiles(root,ranked.map(row=>row.file),{index,paths:new Set(knownFiles),preview:true,deferSave:new Set()});
   return index.files;
@@ -62,13 +67,35 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   let index = scope.index;
   let sqlGuide=false;
   const words = tokenizeIntent(intent);
+  const literal = protocolLiteral(intent);
+  const findSites = (term:string) => {
+    let hits: string[] | null = null;
+    try { hits = gitGrepFilesSync(resolved,term,Infinity); }
+    catch (error) { if (!(error instanceof GitScopeError)) throw error; }
+    const files = hits ?? Object.keys(scope.index.files);
+    return literalSites(resolved,files.filter(f=>scope.paths.has(f)),term);
+  };
+  let matchedLiteral = literal;
+  let sites = literal ? findSites(literal) : [];
+  // A requested new operation can extend an existing protocol family. Only
+  // promote the parent when its exact quoted value has real dispatch evidence.
+  if (literal && !sites.length && literal.split("_").length >= 4) {
+    const parent = findSites(literal.slice(0,literal.lastIndexOf("_")));
+    if (parent.some(site=>site.weight===4)) {
+      sites = parent;
+      matchedLiteral = literal.slice(0,literal.lastIndexOf("_"));
+    }
+  }
+  const priorities = new Map<string,number>();
+  for(const site of sites) if(site.weight>=3 && !priorities.has(site.file))
+    priorities.set(site.file,site.weight*(words.length+1)*10);
   const allRules = loadArchGuide(resolved);
   const rules=options.scope?{...allRules,patterns:allRules.patterns.filter(p=>scope.paths.has(p.entry.split("#")[0])||p.files.some(f=>scope.paths.has(f)))}:allRules;
   if (scope.mode === "jit" || existingBackend()?.isSqlIndex(index)) {
     const referenced=new Set(rules.patterns.flatMap(p=>[p.entry.split("#")[0],...p.files]));
     const hits=searchIndexedFiles(resolved,intent);
     sqlGuide=hits!==undefined;
-    const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits));
+    const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits),testsOnly(intent),priorities);
     const changed=new Set<string>();
     const batch={index:scope.index,paths:scope.paths,preview:true,deferSave:changed,prepared};
     const candidates=ranked.map(row=>row.file);
@@ -79,7 +106,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       for(const {file} of ranked)if(scope.index.files[file])files[file]=scope.index.files[file];
       index={...scope.index,files};
     }
-    const seeds=singlePass ? ranked : rankModules(index,words,3);
+    const seeds=singlePass ? ranked : rankModules(index,words,3,testsOnly(intent),priorities);
     if(!singlePass){
       const pending=seeds.filter(({file})=>{
         const node=index.files[file];
@@ -98,7 +125,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       if(neighbor && scope.index.files[neighbor])index.files[neighbor]=scope.index.files[neighbor];
     }
   }
-  const guide = recommendPath(resolved, index, intent, options.limit ?? 5, rules);
+  const guide = recommendPath(resolved, index, intent, options.limit ?? 5, rules, priorities);
   const signals = new Set<string>(sqlGuide?sqliteBackend().sqlArchitectureSignals(resolved):[]);
   for (const node of Object.values(index.files)) {
     if (node.language === "swift" && node.imports.includes("SwiftUI")) signals.add("SwiftUI");
@@ -118,7 +145,13 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   }
   const manual = [rules.boundaries, rules.rules].flatMap(items => Array.isArray(items) ? items.filter(rule => typeof rule === "string") : []);
   const eligible = scope.contracts.filter(f=>!isFixturePath(f));
-  const contracts = eligible.length === 1 ? eligible : eligible.filter(f=>tokenizeIntent(path.posix.basename(f)).some(t=>words.includes(t)));
+  const contracts = eligible.map(file => {
+    const parts = file.split("/");
+    const domain = tokenizeIntent(parts.slice(1,-1).join(" ")).filter(t=>words.includes(t));
+    const basename = tokenizeIntent(parts.at(-1)).filter(t=>words.includes(t));
+    const score = domain.length || basename.length >= 2 ? 2*domain.length + basename.length : 0;
+    return {file,score};
+  }).filter(row=>row.score>0).sort((a,b)=>b.score-a.score || a.file.localeCompare(b.file)).map(row=>row.file);
   if (contracts.length) manual.push("Consultar "+contracts.slice(0,2).join(", "));
   const explicit = manual.length || guide.matchingPatterns.length || guide.recommendedModules.some(m => m.boundaries.length);
   guide.boundaries = (explicit ? manual : profile.boundaries).filter(line=>!isFixturePath(line));
@@ -159,9 +192,14 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const operations=node.symbols.filter(s=>s.exported && (s.kind==="function" || s.kind==="method" || s.kind==="const"));
     const score=(s:CodeSymbol)=> (module.file===entry?.path && s.calls.some(c=>neighborExports.has(c))?12:0)+(entryCalls.has(s.name)?6:0)+words.filter(w=>s.name.toLowerCase().includes(w)).length*2
       +Number(s.calls.length>0);
-    const symbol=operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
-    if (!symbol) continue;
-    module.coordinate=symbol.name+" L"+symbol.line+"-"+symbol.endLine;
+    const site=sites.find(s=>s.file===module.file);
+    const symbol=site ? containingSymbol(node.symbols,site.line) : operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
+    if (!symbol) {
+      if(site) module.coordinate = matchedLiteral+" L"+site.line+"-"+site.line;
+      module.associatedTest=testByStem.get(path.posix.parse(module.file).name);
+      continue;
+    }
+    module.coordinate=symbol.name+" L"+symbol.line+"-"+symbol.endLine + (site ? " "+matchedLiteral+" @"+site.line : "");
     const short=symbol.name.split(/::|\./).at(-1);
     const callers=lookup.callersByName.get(symbol.name)??(lookup.symbolByName.get(short)?.length===1?lookup.callersByName.get(short):[])??[];
     const caller=callers.find(s=>s.file===entry?.path && s.file!==module.file) ?? callers.find(s=>s.file!==module.file);

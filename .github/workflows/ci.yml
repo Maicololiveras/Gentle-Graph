@@ -60,6 +60,8 @@ jobs:
         run: node scripts/bench-queries.mjs benchmark-host
         env:
           GENTLE_GRAPH_PROFILE: "1"
+      - name: Check pinned Desktop RPC dispatch and contract
+        run: node scripts/check-rpc-literal.mjs benchmark-host
       - name: Profile cold guide on the pinned host
         if: always() && github.event.pull_request.number == 6 && runner.os == 'Windows' && steps.query.outcome != 'skipped'
         run: node scripts/profile-cold-guide.mjs benchmark-host fab8f6ed17e942af049e224f262de52923c70533 662c3890282d45bb3c58c4616882189cfd374c45 HEAD

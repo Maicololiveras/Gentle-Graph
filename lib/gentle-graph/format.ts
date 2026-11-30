@@ -61,6 +61,9 @@ export function formatGuide(g: GuideRecommendation): string {
 
 export function formatInspect(matches: InspectResult[]): string {
   if (!matches.length) return "No matching symbols.";
+  if (matches[0].literalReference) return compact(matches.map(({symbol,literalReference: ref}) =>
+    `Literal ${ref.name} ${symbol.file}:${ref.line} in ${symbol.name} L${symbol.line}-${symbol.endLine}`
+  ),3000);
   if (matches[0].alternatives) return compact(["Ambiguous symbol. Inspect one file#symbol:", ...matches[0].alternatives], 3000);
   return compact(matches.flatMap(m => [
     `${m.symbol.file}:${m.symbol.line}  ${m.symbol.signature}`,
