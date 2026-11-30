@@ -18,7 +18,7 @@ const MAX_SOURCE_BYTES = 256 * 1024;
 const IGNORED_DIRS = new Set([
   ".git",
   ".gentle-graph",
-  "node_modules", "bin", "obj", ".vs", "packages", "TestResults",
+  "node_modules", "bin", "obj", ".vs", "TestResults",
   "dist",
   "build",
   "coverage",
@@ -29,9 +29,29 @@ const IGNORED_DIRS = new Set([
   "__pycache__"
 ]);
 
+const ignoredFolder = new RegExp("(?:^|/)(?:" + [...IGNORED_DIRS]
+  .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")/");
+
+function isNugetFolder(root:string, folder:string, cache:Map<string,boolean>) {
+  const match=/(?:^|\/)packages\/(?:([^/]+)\/)?/.exec(folder);
+  if(!match)return false;
+  const base=folder.slice(0,match.index)+match[0].split("packages/")[0]+"packages/";
+  for(const dir of [base,...(match[1]?[base+match[1]+"/"]:[])]){
+    if(!cache.has(dir)){
+      let entries:fs.Dirent[]=[];
+      try { entries=fs.readdirSync(path.join(root,dir),{withFileTypes:true}); }
+      catch(error){if(!["ENOENT","ENOTDIR","EACCES"].includes((error as NodeJS.ErrnoException).code??""))throw error;}
+      cache.set(dir,!!entries?.some(entry=>entry.isFile() &&
+        (dir===base && entry.name==="repositories.config" || /\.(?:nupkg|nuspec)$/i.test(entry.name))));
+    }
+    if(cache.get(dir))return true;
+  }
+  return false;
+}
+
 // The non-Git fallback never follows links and visits at most 64 directory levels.
 const MAX_WALK_DEPTH = 64;
-function walkSourceFiles(root: string, current: string, acc: string[], depth = 0): void {
+function walkSourceFiles(root: string, current: string, acc: string[], depth = 0, nuget = new Map<string,boolean>()): void {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(current, { withFileTypes: true });
@@ -42,8 +62,9 @@ function walkSourceFiles(root: string, current: string, acc: string[], depth = 0
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
-      if (depth < MAX_WALK_DEPTH && !IGNORED_DIRS.has(entry.name)) {
-        walkSourceFiles(root, path.join(current, entry.name), acc, depth + 1);
+      const relative=path.relative(root,path.join(current,entry.name)).split(path.sep).join("/")+"/";
+      if (depth < MAX_WALK_DEPTH && !IGNORED_DIRS.has(entry.name) && !isNugetFolder(root,relative,nuget)) {
+        walkSourceFiles(root, path.join(current, entry.name), acc, depth + 1,nuget);
       }
       continue;
     }
@@ -103,7 +124,7 @@ function reconcilePatternsWithIndex(projectRoot: string, index: GraphIndex, guid
 }
 
 function eligible(file: string): boolean {
-  return !/(?:^|\/)(?:\.git|\.gentle-graph|node_modules|bin|obj|\.vs|packages|TestResults|dist|build|coverage|\.next|\.turbo|vendor|target|\.gradle|\.svelte-kit|\.dart_tool|Pods|\.build|out|__pycache__)\//.test(file) &&
+  return !ignoredFolder.test(file) &&
     !/\.(min|bundle)\.[cm]?[jt]sx?$/i.test(file);
 }
 
@@ -125,13 +146,14 @@ function classifyFiles(root:string,tracked:Inventory|null){
   const aliasConfigs:string[]=[];
   const folders = new Set<string>([""]);
   // Git emits adjacent files from the same directory. Reuse its exclusion decision.
+  const nuget=new Map<string,boolean>();
   let folder = "", skipFolder = false, contractFolder = false;
   let lastExtension = "", adapter: ReturnType<typeof languageForExtension>, isCSharp = false;
   for (const file of knownFiles) {
     const slash = file.lastIndexOf("/");
     if (slash + 1 !== folder.length || !file.startsWith(folder)) {
       folder = file.slice(0, slash + 1);
-      skipFolder = !eligible(folder);
+      skipFolder = !eligible(folder) || isNugetFolder(root,folder,nuget);
       contractFolder = /(?:^|\/)contracts\//.test(folder.toLowerCase());
       if (!skipFolder) folders.add(folder);
     }
@@ -158,7 +180,7 @@ function classifyFiles(root:string,tracked:Inventory|null){
   return { aliasConfigs, knownFiles: files, tests, manifests, contracts, folders, git: tracked !== null, untracked: tracked?.untracked };
 }
 
-type Scope = { tests: string[]; manifests: string[]; contracts: string[]; knownFiles: string[]; paths: Set<string>; mode: "full" | "jit"; dirty: string[] };
+type Scope = { git:boolean; tests: string[]; manifests: string[]; contracts: string[]; knownFiles: string[]; paths: Set<string>; mode: "full" | "jit"; dirty: string[] };
 type CachedScope = { scope: Scope; time: number; discoveredAt: number; folders: Set<string>; stalePatterns: number };
 const scopes = new WeakMap<GraphIndex, CachedScope>();
 
@@ -283,11 +305,11 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
     const local:GraphIndex={version:index.version,projectRoot:root,updatedAt:"",files:Object.create(null)};
     const {stats}=indexSpecificFiles(root,knownFiles.filter(inside),{index:local,paths:new Set(knownFiles),preview:typeof options==="object"&&options.guidePreview,followImports:1,deferSave:new Set()});
     const paths=new Set(Object.keys(local.files));
-    return {index:local,paths,knownFiles:[...paths],tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
+    return {git,index:local,paths,knownFiles:[...paths],tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
       manifests:manifests.filter(inside),dirty:[],mode:"full" as const,stats};
   }
   const dirty = git && !force && knownFiles.length > 500 ? ((typeof options==="object" ? options.dirty : undefined) ?? inventory?.dirty ?? gitDirtyFilesSync(root, untracked)) : null;
-  const scope: Scope = { knownFiles, tests, manifests, contracts, paths: new Set(knownFiles), mode: dirty === null ? "full" : "jit", dirty: dirty ?? [] };
+  const scope: Scope = { git, knownFiles, tests, manifests, contracts, paths: new Set(knownFiles), mode: dirty === null ? "full" : "jit", dirty: dirty ?? [] };
   const guide = loadArchGuide(root);
   const patterns = new Set(guide.patterns.map(p => p.entry.split("#")[0]));
   const indexed=scope.mode==="full"?Object.keys(index.files).filter(f=>!scope.paths.has(f)):Object.keys(index.files).filter(file=>{
@@ -312,7 +334,7 @@ export function cachedScope(root:string){
   const knownFiles=Object.keys(index.files);
   const previous=scopes.get(index)?.scope;
   const inventory=previous??listWorkspaceFiles(root,{files:knownFiles,untracked:[]});
-  return {index,knownFiles,paths:new Set(knownFiles),dirty:[] as string[],tests:inventory.tests,
+  return {git:false,index,knownFiles,paths:new Set(knownFiles),dirty:[] as string[],tests:inventory.tests,
     contracts:inventory.contracts,manifests:inventory.manifests,mode:"full" as const,degraded:true,
     stats:{scanned:0,updated:0,removed:0,durationMs:0,stalePatterns:0}};
 }

@@ -17,14 +17,15 @@ export function graphInspect(symbolQuery:string, options:{projectRoot?: string; 
   try{return runSync(root,inspectSteps(symbolQuery,options,root,syncSymbolIndex(root)));}
   catch(error){if(!(error instanceof GitScopeError))throw error;return runSync(root,inspectSteps(symbolQuery,options,root,cachedScope(root)));}
 }
-export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number},resolved:string,scope:ReturnType<typeof syncGraphIndex>):QuerySteps<InspectResult[]> {
+export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number},resolved:string,scope:ReturnType<typeof syncGraphIndex>,deadline=performance.now()+1500):QuerySteps<InspectResult[]> {
   const maxDepth = Math.max(1, Math.min(3, options.depth ?? 1));
   const maxMatches = options.maxMatches ?? 5;
   const { index } = scope;
-  const search = searchFrontier(resolved, scope);
+  const search = searchFrontier(resolved, scope,deadline);
   const name = symbolQuery.split("#").at(-1) ?? symbolQuery;
   if (protocolLiteral(symbolQuery) === symbolQuery) {
     const candidates = scope.mode === "jit" ? yield [name] : Object.keys(index.files);
+    if(!candidates && scope.git)scope.degraded=true;
     const identifiers = new Set<string>();
     const sites = literalSites(resolved, candidates ?? Object.keys(index.files), name, identifiers);
     // Parse actual identifiers fully so a declared snake_case function keeps
@@ -43,12 +44,32 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
     }
   } else {
     yield* search([name]);
-    if (scope.mode === "jit" && name && !queryLookup(index).symbolByName.has(name)) {
+    if (scope.mode === "jit" && !scope.degraded && name && !queryLookup(index).symbolByName.has(name)) {
       // Partial queries can match a mixed-case declaration or only its path.
       const lower = symbolQuery.toLowerCase();
-      const files = new Set(scope.knownFiles.filter(file=>file.toLowerCase().includes(lower)));
-      for (const file of gitGrepFilesSync(resolved,name,Infinity,4000,true) ?? []) files.add(file);
-      indexSpecificFiles(resolved,files,{index,paths:scope.paths});
+      const files=new Set<string>();
+      const limit=80;
+      function add(file:string){
+        files.add(file);
+        if(files.size<=limit)return true;
+        files.delete(file);
+        scope.degraded=true;
+        return false;
+      }
+      for(const file of scope.knownFiles){
+        if(performance.now()>=deadline){scope.degraded=true;break;}
+        if(file.toLowerCase().includes(lower) && !add(file))break;
+      }
+      const remaining=Math.ceil(deadline-performance.now());
+      if(remaining>0){
+        try {
+          const hits=gitGrepFilesSync(resolved,name,limit+1,remaining,true);
+          if(!hits && scope.git)scope.degraded=true;
+          for(const file of hits??[])if(!add(file))break;
+        }catch(error){if(!(error instanceof GitScopeError))throw error;scope.degraded=true;}
+      }
+      indexSpecificFiles(resolved,files,{index,paths:scope.paths,deadline});
+      if(performance.now()>=deadline)scope.degraded=true;
     }
   }
   // A receiver may be a local instance of a directly imported class.

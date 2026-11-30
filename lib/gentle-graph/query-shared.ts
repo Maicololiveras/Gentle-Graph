@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { GraphIndex, CodeSymbol } from "./types.ts";
 import {queryLookup,symbolNames} from "./store.ts";
-import {gitGrepFiles,gitGrepFilesSync,requireGitPaths,gitPathsSync,type GitSnapshot} from "./git-scope.ts";
+import {GitScopeError,gitGrepFiles,gitGrepFilesSync,requireGitPaths,gitPathsSync,type GitSnapshot} from "./git-scope.ts";
 import {indexSpecificFiles,syncGraphIndex} from "./indexer.ts";
 export function componentMatches(index:GraphIndex,paths:Set<string>,caller:CodeSymbol,target:CodeSymbol){
   if(!caller.file.endsWith(".svelte") || !target.file.endsWith(".svelte") || caller.file===target.file)return true;
@@ -39,8 +39,7 @@ export function readBoundedSnippet(projectRoot: string, relFile: string, startLi
   }
 }
 
-// Collect unique paths once per frontier. A failed Git search falls back
-// to the full delta so it cannot silently hide callers.
+// A failed Git search keeps the existing index and reports incomplete evidence.
 export function searchFrontier(root: string, scope: ReturnType<typeof syncGraphIndex>, deadline=Infinity) {
   const searched = new Set<string>();
   let complete = scope.mode === "full";
@@ -59,7 +58,8 @@ export function searchFrontier(root: string, scope: ReturnType<typeof syncGraphI
     for (const term of pending) searched.add(term);
     // git reads literals on stdin, so large frontiers also fit the Windows command-line limit.
     const hits = yield pending;
-    if(performance.now()>=deadline)return false;
+    if(performance.now()>=deadline){scope.degraded=true;return false;}
+    if (!hits && scope.git){scope.degraded=true;complete=true;return false;}
     if (!hits) {
       indexSpecificFiles(root, scope.knownFiles, { index:scope.index, paths: scope.paths, deadline });
       complete = true;
@@ -74,10 +74,12 @@ export function runSync<T>(root:string, steps:QuerySteps<T>,deadline=Infinity):T
   let step=steps.next();
   while(!step.done){
     const remaining=Math.min(4000,Math.ceil(deadline-performance.now()));
-    const rows=remaining<=0?null:step.value instanceof ModuleReadBatch
+    let rows:string[]|null;
+    try { rows=remaining<=0?null:step.value instanceof ModuleReadBatch
       ?readModuleBatchSync(root,step.value.files,deadline):step.value===moduleProjection
       ?gitPathsSync(root,projectionArgs,true,projectionPattern+aliasProjection(root),remaining)
       :gitGrepFilesSync(root,step.value as string[],Infinity,remaining);
+    } catch(error){if(!(error instanceof GitScopeError) || !Array.isArray(step.value))throw error;rows=null;}
     step=steps.next(rows);
   }
   return step.value;
@@ -113,7 +115,10 @@ export async function runAsync<T>(
       step = steps.next(result ? result.value : await readProjection());
     } else {
       const timeout = Math.max(1, Math.min(4000, Math.ceil(remaining)));
-      step = steps.next(await gitGrepFiles(root, step.value as string[], Infinity, state, timeout));
+      let hits:string[]|null;
+      try {hits=await gitGrepFiles(root, step.value as string[], Infinity, state, timeout);}
+      catch(error){if(!(error instanceof GitScopeError))throw error;hits=null;}
+      step=steps.next(hits);
     }
   }
   return step.value;
