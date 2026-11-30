@@ -12,3 +12,5 @@ After `graph_guide`, use `read` with `offset` and `limit` on the reported `L<sta
 When you already know the file, read the relevant range directly. Use `rg` or `grep` for a literal match. Reuse evidence from earlier calls.
 
 Keep queries in the assigned worktree. Use `graph_register_pattern` to record confirmed reuse decisions that should guide future work.
+
+During delegated exploration, return the GG-EVIDENCE/1 line from the guide in the report. The parent copies it verbatim into the next task's standard context. The receiving worker reads verified ranges in its own checkout, revalidates changed files, and forwards relevant evidence to verify. Related test paths are candidates until exercised.
