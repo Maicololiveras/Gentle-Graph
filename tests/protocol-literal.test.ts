@@ -40,3 +40,15 @@ it("guides and inspects exact protocol sites on a cold JIT worktree", t => {
   assert.equal(graphGuide("only tests for dispatch",opts).recommendedModules[0]?.file,"tests/dispatch.test.ts");
   assert.equal(graphInspect("no_such_method",opts).length,0);
 });
+
+it("ranks handler calls and table entries above an alphabetically earlier UI predicate",t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"graph-routes-"));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const files={"a-ui.ts":'export function badge(method:string){return method === "get_item_count"}',
+  "y-map.ts":'export const handlers = {"set_item_count": applyCount};',
+  "z-route.ts":'export function route(method:string){\n if(method === "get_item_count") return readCount();\n}',
+  "contract.ts":'export const methods = ["get_item_count","set_item_count"];'};
+ for(const [name,body] of Object.entries(files))fs.writeFileSync(path.join(root,name),body);
+ const top=graphGuide("get_item_count and set_item_count",{projectRoot:root}).recommendedModules.slice(0,3).map(m=>m.file);
+ assert.deepEqual(new Set(top),new Set(["z-route.ts","y-map.ts","contract.ts"]));assert.notEqual(top[0],"contract.ts");
+});
