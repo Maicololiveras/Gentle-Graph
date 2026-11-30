@@ -14,7 +14,7 @@ import {reportABC} from "./abc-report.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const graphRepo = path.resolve(here, "../..");
-const graphSHA = "a691e390304e5860914f478ba59a160bb79cb211";
+const graphSHA = "24ea4ccdce096ef660f22e89de7f56f756d47cff";
 const shellSHA = "c9b59eab57a56224c76b99e1caa9bb94cb113dc8";
 const model = "openai-codex/gpt-6.2-sol";
 const orders = ["ABC","BCA","CAB"];
@@ -29,9 +29,9 @@ const isGG = n => n.startsWith("graph_");
 export function profileArgs(argv){
   const args=[...argv],i=args.indexOf("--profile");
   const profile=i===-1?"default":args[i+1];
-  if(!["default","multilayer"].includes(profile))throw Error("Use --profile default or multilayer.");
+  if(!["default","multilayer","delegated"].includes(profile))throw Error("Use --profile default, multilayer or delegated.");
   if(i!==-1)args.splice(i,2);
-  const base=profile==="default"?here:path.join(here,"multilayer");
+  const base=profile==="default"?here:path.join(here,profile);
   return {profile,args,taskFile:path.join(base,"task.txt"),verifier:path.join(base,"verify.mjs")};
 }
 function verify(cwd,env,args,file){
@@ -59,7 +59,7 @@ export function resolvePiRuntime(packagePath){
 
 export async function runABC(argv){
   if(argv.includes("--help")){
-    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules, Pi 1.6.0 (set GENTLE_ABC_PI_PACKAGE to an isolated pi-coding-agent package directory if needed), interactive Codex device authorization and a CodeGraph stdio entry in PI_CODING_AGENT_DIR/mcp.json or GENTLE_ABC_MCP_CONFIG.");
+    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules, Pi 1.6.0 (set GENTLE_ABC_PI_PACKAGE to an isolated pi-coding-agent package directory if needed), interactive Codex device authorization and a CodeGraph stdio entry in PI_CODING_AGENT_DIR/mcp.json or GENTLE_ABC_MCP_CONFIG.");
     return;
   }
   const cleanupCheck=argv.includes("--cleanup-check");
@@ -132,9 +132,17 @@ export async function runABC(argv){
       const env={...process.env,HOME:home,USERPROFILE:home,APPDATA:path.join(home,"Roaming"),LOCALAPPDATA:path.join(home,"Local"),
         PI_CODING_AGENT_DIR:agent,GENTLE_PI_AGENT_HOME:agent,GENTLE_PI_CONFIG_HOME:path.join(home,".pi","gentle-ai"),
         XDG_CONFIG_HOME:path.join(home,"config"),XDG_DATA_HOME:path.join(home,"data"),XDG_CACHE_HOME:path.join(home,"cache"),
-        GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:"high",GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder};
+        GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:"high",GENTLE_ABC_PROFILE:profile,GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder};
       delete env.GENTLE_SHELL_CHILD_PACKAGE_INJECTION;
       env.GENTLE_GRAPH_TELEMETRY=arm==="C"?"1":"0";
+      if(profile==="delegated"){
+        if(arm==="C"){
+          const overlays=path.join(env.GENTLE_PI_CONFIG_HOME,"agent-overlays.d");
+          fs.mkdirSync(overlays,{recursive:true});
+          fs.copyFileSync(path.join(engine,".pi/gentle-ai/tools.json"),path.join(overlays,"gentle-graph.json"));
+          save(path.join(agent,"settings.json"),{packages:[cwd,engine]});
+        }
+      }
       if(arm==="B"){
         const server={...spec,exposure:"direct",toolExposure:{"*":"direct"},cwd,
           args:(spec.args??[]).map(s=>s.replaceAll("{worktree}",cwd))};
@@ -144,7 +152,7 @@ export async function runABC(argv){
       }
       if(fs.existsSync(path.join(cwd,".pi/mcp.json")))throw Error("Unexpected project MCP config at "+cwd);
       const args=["--model",model,"--thinking","high","--session-dir",sessions,"-e",path.join(here,"abc-capture.mjs")];
-      if(arm==="C")args.push("-e",path.join(engine,"extensions/gentle-graph.ts"));
+      if(arm==="C" && profile!=="delegated")args.push("-e",path.join(engine,"extensions/gentle-graph.ts"));
       const clean=verify(cwd,env,["scripts/check-types.mjs"],path.join(folder,"clean-typecheck.txt"));
       if(clean!==0)throw Error("Clean typecheck failed in "+folder);
       if(capturePatch(cwd).length)throw Error("Expected an empty patch during preflight at "+cwd);
@@ -161,6 +169,11 @@ export async function runABC(argv){
       if(status!==0)throw Error("Pi preflight failed at "+folder);
       const state=read(path.join(folder,"preflight-tools.json"));
       if(!state.available || !checkTools(state,arm))throw Error("Invalid model, reasoning, host or graph loadout at "+folder);
+      if(profile==="delegated" && arm==="C" && r===0){
+        const {checkRoles}=await import("./delegated/preflight.mjs");
+        await checkRoles({cwd,env,folder,engine,cli,access:await accessForPi(),job});
+        fs.rmSync(path.join(cwd,".gentle-graph"),{recursive:true,force:true});
+      }
       save(path.join(folder,"preflight.json"),{sha:shellSHA,typescript:ts,cleanTypecheck:clean,arm,round:r+1,
         indexAfterPreflight:fs.existsSync(cgDir),setupArgv:arm==="B" && env.CODEGRAPH_PREPARE_ARGV?JSON.parse(env.CODEGRAPH_PREPARE_ARGV):null});
       environments.push({r:r+1,arm,cwd,folder,env,args,sessions,cgDir,initialized:fs.existsSync(cgDir),setupMs:performance.now()-setup});
@@ -179,6 +192,13 @@ export async function runABC(argv){
       const elapsedMs=performance.now()-begin;
       retained.add(cwd);
       save(path.join(folder,"agent-timing.json"),{start,elapsedMs,agentExit:exit,cwd});
+      if(profile==="delegated"){
+        const agentDir=path.join(env.PI_CODING_AGENT_DIR,"gentle-agents");
+        for(const [source,destination] of [["tasks",path.join(folder,"child-tasks")],["sessions",path.join(e.sessions,"children")]]){
+          const dir=path.join(agentDir,source);
+          if(fs.existsSync(dir))fs.cpSync(dir,destination,{recursive:true});
+        }
+      }
       const metric=sessionMetrics(e.sessions);
       const eventsFile=path.join(folder,"calls.jsonl");
       const events=fs.existsSync(eventsFile)?fs.readFileSync(eventsFile,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):[];

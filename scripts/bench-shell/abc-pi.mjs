@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 const [cli, ...args] = process.argv.slice(2);
 process.once("message", async access => {
-  process.disconnect();
+  if(process.env.GENTLE_ABC_KEEP_HOST_IPC!=="1")process.disconnect();
   if (!access?.access || !Number.isFinite(access.expires) || access.expires <= Date.now()) throw Error("Missing runtime access grant.");
   const dist = path.dirname(cli);
   const { setupCli } = await import(pathToFileURL(path.join(dist, "cli/setup.js")));
@@ -16,6 +16,14 @@ process.once("message", async access => {
   const credentials = AuthStorage.inMemory({ "openai-codex": { type: "oauth", access: access.access, expires: access.expires, refresh: "" } });
   const create = ModelRuntime.create.bind(ModelRuntime);
   ModelRuntime.create = options => create({ ...options, credentials });
+  if(process.env.GENTLE_ABC_PROFILE==="delegated"){
+    const {pinChildRuntime}=await import("./delegated/runtime.mjs");
+    pinChildRuntime(cli,access);
+    if(process.env.GENTLE_ABC_CONTROL_ROLE){
+      const {installControlProbe}=await import("./delegated/control.mjs");
+      await installControlProbe(dist);
+    }
+  }
   setupCli();
   await main(args);
 });
