@@ -41,6 +41,7 @@ export function transcriptEvents(dir) {
     if(ent.isDirectory()){events.push(...transcriptEvents(file));continue;}
     if(!ent.name.endsWith(".jsonl"))continue;
     let session=file;
+    const calls=new Map();
     for(const line of fs.readFileSync(file,"utf8").split(/\r?\n/).filter(Boolean)){
       let row;try{row=JSON.parse(line);}catch{continue;}
       if(row.type==="session")session=row.id??session;
@@ -48,9 +49,19 @@ export function transcriptEvents(dir) {
       const time=Date.parse(row.timestamp) || m.timestamp;
       if(m.role==="assistant")for(const call of Array.isArray(m.content)?m.content:[]){
         if(call.type!=="toolCall")continue;
+        calls.set(call.id,time);
         const a=call.arguments??{};
         events.push({session,time,id:call.id,tool:call.name,phase:"start",file:a.path,offset:a.offset,limit:a.limit,
           searchKey:searchKey(call.name,a)});
+      }
+      if(m.role==="toolResult")for(const nested of m.nestedCalls?.calls??[]){
+        if(nested.name==="graph_guide" && nested.status==="ok")
+          events.push({session,time,id:nested.id,parent:m.toolCallId,tool:nested.name,phase:"end"});
+        const launch=calls.get(m.toolCallId);
+        if(!Number.isFinite(launch))continue;
+        const a=nested.arguments??{};
+        events.push({session,time:launch,id:nested.id,parent:m.toolCallId,tool:nested.name,phase:"start",
+          file:a.path,offset:a.offset,limit:a.limit,searchKey:nested.arguments && searchKey(nested.name,a)});
       }
       if(m.role==="toolResult" && m.toolName==="graph_guide")events.push({session,time,id:m.toolCallId,
         tool:m.toolName,phase:"end",error:m.isError,ranges:ranges(m.content?.find(c=>c.type==="text")?.text)});
