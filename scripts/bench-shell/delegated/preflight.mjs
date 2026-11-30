@@ -15,7 +15,7 @@ export async function checkRoles({cwd,env,folder,engine,cli,access,job}){
     assert.ok(agent,role);
     const args=childArguments({agent,cwd,sessionDir:path.join(folder,"control-sessions"),env,thinking:"high",
       model:{provider:"openai-codex",id:"gpt-6.2-sol"},extensionPaths:[]});
-    const probeEnv={...env,GENTLE_ABC_PROBE:"1",GENTLE_PI_AGENTS_CHILD:"1",GENTLE_ABC_CONTROL_ROLE:role,GENTLE_ABC_ENGINE:engine};
+    const probeEnv={...env,GENTLE_ABC_PROBE:"1",GENTLE_PI_AGENTS_CHILD:"1",GENTLE_GRAPH_ACTOR_ROLE:role,GENTLE_ABC_CONTROL_ROLE:role,GENTLE_ABC_ENGINE:engine};
     const code=await runPi(cli,[...args,"--no-session","-e",capture],cwd,probeEnv,path.join(folder,"control-"+role+".log"),access,true,job);
     assert.equal(code,0,role+" control failed");
     assert.equal(JSON.parse(fs.readFileSync(path.join(folder,"control-"+role+".json"),"utf8")).passed,true);

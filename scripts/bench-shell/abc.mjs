@@ -14,7 +14,7 @@ import {reportABC} from "./abc-report.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const graphRepo = path.resolve(here, "../..");
-const graphSHA = "1064fec7849f9c1de9efdf1d42169c88256a0398";
+const graphSHA = "d390d949871de9cc7b21c311aa50ee8d7a746bad";
 const shellSHA = "c9b59eab57a56224c76b99e1caa9bb94cb113dc8";
 const model = "openai-codex/gpt-6.2-sol";
 const orders = ["ABC","BCA","CAB"];
@@ -141,6 +141,13 @@ export async function runABC(argv){
         for(const role of ["explore","worker","verify"]){
           const file="gentle-ai-"+role+".md";
           fs.copyFileSync(path.join(cwd,"assets","agents",file),path.join(roleDir,file));
+        }
+        if(arm==="B"){
+          const overlays=path.join(env.GENTLE_PI_CONFIG_HOME,"agent-overlays.d");
+          fs.mkdirSync(overlays,{recursive:true});
+          save(path.join(overlays,"codegraph.json"),Object.fromEntries(["explore","worker","verify"].map(role=>[
+            "gentle-ai-"+role,{add:["mcp__codegraph"],remove:[]}
+          ])));
         }
         if(arm==="C"){
           const overlays=path.join(env.GENTLE_PI_CONFIG_HOME,"agent-overlays.d");

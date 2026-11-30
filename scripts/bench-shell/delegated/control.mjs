@@ -49,7 +49,7 @@ async function check(session){
     assert.ok(text.trim());
     if(role==="verify"){
       const text=await run("codemode",{code:'text(await tools.graph_inspect({symbol:"loadToolOverlays"}))'});
-      assert.match(text,/loadToolOverlays/);
+      assert.match(text,/lib\/agent-tool-overlay\.ts:64/);
     }
   }
   return {role,active,callable,mode:"offline-control",passed:true};

@@ -15,7 +15,7 @@ function fingerprint(root:string,file:string){
     return createHash("sha256").update(fs.readFileSync(target)).digest("hex");
   }catch{return;}
 }
-export function packEvidence(root:string,guide:string){
+export function packEvidence(root:string,guide:string,budget=6000){
   const entries:Entry[]=[];
   for(const line of guide.split("\n").slice(0,3)){
     const match=/^(.+?\.\w+) ([^\s]+) L(\d+)-(\d+)/.exec(line);
@@ -31,7 +31,12 @@ export function packEvidence(root:string,guide:string){
   let revision:string;
   try{revision=execFileSync("git",["rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();}
   catch{return "";}
-  return prefix+JSON.stringify({revision,entries});
+  while(entries.length){
+    const block=prefix+JSON.stringify({revision,entries});
+    if(Buffer.byteLength(block)<=budget)return block;
+    entries.pop();
+  }
+  return "";
 }
 export function receiveEvidence(root:string,prompt:string){
   const line=prompt.split("\n").find(s=>s.startsWith(prefix));

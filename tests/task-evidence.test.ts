@@ -11,6 +11,7 @@ it("transports evidence through task context and checks receiver bytes at identi
  const git=(...args:string[])=>execFileSync("git",args,{cwd:root});
  git("init","-q");fs.writeFileSync(path.join(root,"a.ts"),"export function run(){}");
  git("add",".");git("-c","user.name=Test","-c","user.email=t@example.invalid","commit","-qm","base");git("worktree","add","--detach","-q",child,"HEAD");
+ assert.equal(packEvidence(root,"a.ts run L1-1",20),"");
  const context="Implement\n\n## Context\n"+packEvidence(root,"a.ts run L1-1");
  assert.equal(receiveEvidence(child,context),"Use read a.ts offset=1 limit=1");
  fs.appendFileSync(path.join(child,"a.ts"),"\n// changed");assert.equal(receiveEvidence(child,context),"Revalidate a.ts");
