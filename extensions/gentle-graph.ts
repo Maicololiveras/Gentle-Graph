@@ -11,7 +11,7 @@ import { clearMemoryCache } from "../lib/gentle-graph/store.ts";
 
 import { formatPattern } from "../lib/gentle-graph/format.ts";
 
-const GRAPH_PROMPT_HINT = "Call graph_guide(intent) first before grep/read to locate code, then read only its L<start>-<end> ranges with offset/limit.";
+const GRAPH_PROMPT_HINT = "Locate code with graph_guide(intent), then read its L<start>-<end> ranges with offset/limit.";
 
 export function graphHint(selected: readonly string[] = []) {
   const hints:string[] = [];
@@ -19,6 +19,10 @@ export function graphHint(selected: readonly string[] = []) {
   if(selected.includes("codemode")){
     for(const name of ["graph_inspect","graph_impact"])
       if(selected.includes(name)) hints.push("Use tools."+name+" via codemode.");
+  }
+  if(!selected.includes("codemode") && !selected.includes("graph_guide")){
+    if(selected.includes("graph_inspect"))hints.push("Inspect symbols with graph_inspect.");
+    if(selected.includes("graph_impact"))hints.push("Trace dependencies with graph_impact.");
   }
   return hints.join(" ");
 }
@@ -100,13 +104,15 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 				includeSnippets?: boolean;
 			};
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			const result=await timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets}));
+			return timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), async () => {
+      const reply=await sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets});
       if(process.env.GENTLE_PI_AGENTS_CHILD==="1"){
         const {packEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
-        const block=packEvidence(root,result.content[0].text);
-        if(block)result.content[0].text+="\n"+block;
+        const block=packEvidence(root,reply.text,(includeSnippets ? 3000 : 1199)-Buffer.byteLength(reply.text)-1);
+        if(block)return {...reply,text:reply.text+"\n"+block};
       }
-      return result;
+      return reply;
+      });
 		},
 	});
 
