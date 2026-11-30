@@ -238,3 +238,17 @@ test("delegated archives child evidence and persists the measured arm",async t=>
   assert.ok(row.patchBytes>0);
   assert.deepEqual(readJSON(path.join(root,"summary.json")).rows,[row]);
 });
+
+test("delegated control requires both the active profile and exact child RPC state",async t=>{
+  const {provisionProfile,verifyChild,roles}=await import("../scripts/bench-shell/delegated/profile.mjs");
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),"abc-profile-"));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const state={model:{provider:"openai-codex",id:"gpt-6.2-sol"},thinkingLevel:"high"};
+  assert.throws(()=>verifyChild(home,"worker",state),{code:"ENOENT"});
+  provisionProfile(home);
+  for(const role of roles){
+    verifyChild(home,role,state);
+    assert.throws(()=>verifyChild(home,role,{...state,model:{...state.model,provider:"openai"}}));
+    assert.throws(()=>verifyChild(home,role,{...state,thinkingLevel:"low"}));
+  }
+});

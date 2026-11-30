@@ -1,3 +1,4 @@
+import {provisionProfile} from "./delegated/profile.mjs";
 import {replayGuides,transcriptEvents} from "./guide-replay.mjs";
 import fs from "node:fs";
 import os from "node:os";
@@ -136,6 +137,7 @@ export async function runABC(argv){
       delete env.GENTLE_SHELL_CHILD_PACKAGE_INJECTION;
       env.GENTLE_GRAPH_TELEMETRY=arm==="C"?"1":"0";
       if(profile==="delegated"){
+        provisionProfile(env.GENTLE_PI_CONFIG_HOME);
         const roleDir=path.join(agent,"agents");
         fs.mkdirSync(roleDir,{recursive:true});
         for(const role of ["explore","worker","verify"]){
@@ -182,9 +184,9 @@ export async function runABC(argv){
       if(status!==0)throw Error("Pi preflight failed at "+folder);
       const state=read(path.join(folder,"preflight-tools.json"));
       if(!state.available || !checkTools(state,arm))throw Error("Invalid model, reasoning, host or graph loadout at "+folder);
-      if(profile==="delegated" && arm==="C" && r===0){
+      if(profile==="delegated" && r===0){
         const {checkRoles}=await import("./delegated/preflight.mjs");
-        await checkRoles({cwd,env,folder,engine,cli,access:await accessForPi(),job});
+        await checkRoles({args,cwd,env,folder,engine,cli,access:{access:"offline-routing-probe",expires:Date.now()+3600000},job});
         fs.rmSync(path.join(cwd,".gentle-graph"),{recursive:true,force:true});
       }
       save(path.join(folder,"preflight.json"),{sha:shellSHA,typescript:ts,cleanTypecheck:clean,arm,round:r+1,

@@ -13,6 +13,7 @@ export default function capture(pi) {
     model: ctx.model && ctx.model.provider + "/" + ctx.model.id,
     thinking: pi.getThinkingLevel()
   });
+  if (probe && process.env.GENTLE_ABC_CONTROL_ROLE && process.env.GENTLE_PI_AGENTS_CHILD==="1") return;
   if (probe) {
     pi.on("session_start", (_event, ctx) => {
       // MCP connects asynchronously. No prompt is sent to this RPC session.
