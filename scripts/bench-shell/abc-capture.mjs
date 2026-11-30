@@ -1,3 +1,4 @@
+import {ranges,searchKey} from "./guide-replay.mjs";
 import {waitForLoadout,isCodeGraph} from "./abc-loadout.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,13 +30,19 @@ export default function capture(pi) {
   pi.on("before_agent_start",async (_event,ctx)=>{
     save("active-tools.json",await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM));
   });
-  pi.on("tool_execution_end",e=>{
+  pi.on("tool_execution_end",(e,ctx)=>{
+    if(e.toolName==="graph_guide")fs.appendFileSync(path.join(dir,"navigation.jsonl"),JSON.stringify({
+      phase:"end",time:Date.now(),session:ctx.sessionManager.getSessionId(),tool:e.toolName,id:e.toolCallId,error:e.isError,
+      ranges:ranges(e.result?.content?.find(c=>c.type==="text")?.text)})+"\n");
     if(isCodeGraph(e.toolName) && e.isError===false)
       fs.appendFileSync(path.join(dir,"mcp-success.jsonl"),JSON.stringify({id:e.toolCallId,tool:e.toolName,success:true})+"\n");
   });
-  pi.on("tool_execution_start", e => {
+  pi.on("tool_execution_start", (e,ctx) => {
     const row = {time:Date.now(), id:e.toolCallId, parent:e.parentToolCallId, tool:e.toolName};
     if (["bash","powershell"].includes(row.tool)) row.search = /\b(?:rg|grep|findstr|Select-String)\b/i.test(e.args?.command ?? "");
+    const args=e.args??{};
+    fs.appendFileSync(path.join(dir,"navigation.jsonl"),JSON.stringify({...row,phase:"start",session:ctx.sessionManager.getSessionId(),
+      file:args.path,offset:args.offset,limit:args.limit,searchKey:searchKey(row.tool,args)})+"\n");
     fs.appendFileSync(path.join(dir, "calls.jsonl"), JSON.stringify(row) + "\n");
   });
 }

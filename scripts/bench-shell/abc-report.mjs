@@ -31,6 +31,11 @@ export function reportABC(manifest){
       ...tools.map(t=>[t,...group.map(r=>String(r.tools[t]??0)+" ("+(r.nested[t]??0)+" anidadas)")]),
       ["Búsquedas",...group.map(r=>r.searches)],["Uso del grafo",...group.map(r=>r.graphUsed?"sí":"no")]
     ]));
+    for(const row of group)for(const guide of row.guideReplay??[]){
+      lines.push("", "Guide "+guide.id+" ("+row.arm+")", table(["Suggested ranges","Next read","Offset","Limit","Used range","Repeated searches","First verified edit (ms)"],[
+        [guide.suggestions?.map(s=>s.file+" L"+s.start+"-"+s.end).join(", "),guide.nextRead,guide.offset,guide.limit,guide.usedRange,guide.repeatedSearches,guide.firstVerifiedEditMs]
+      ]));
+    }
     const telem=group.find(r=>r.arm==="C")?.telemetry;
     if(telem){
       lines.push("","### Gentle Graph telemetry","",table(["Tool","Route","Boot ms","Work ms","Cache hit","Worktree","Matched call"],telem.calls.map(e=>[
