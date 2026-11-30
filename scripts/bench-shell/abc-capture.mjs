@@ -21,13 +21,18 @@ export default function capture(pi) {
         try{
           const state=await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM);
           state.available=(await ctx.modelRegistry.getAvailable()).some(m=>m.provider+"/"+m.id===state.model);
-          save("preflight-tools.json",state);
+          if(process.env.GENTLE_ABC_CONTROL_ROLE){
+            const result=await globalThis[Symbol.for("gentleGraph.benchControl")];
+            if(!result)throw Error("Missing controlled Pi session");
+            save("control-"+process.env.GENTLE_ABC_CONTROL_ROLE+".json",result);
+          }else save("preflight-tools.json",state);
         }finally{ctx.shutdown();}
       });
     });
     return;
   }
   pi.on("before_agent_start",async (_event,ctx)=>{
+    if(process.env.GENTLE_PI_AGENTS_CHILD==="1")return;
     save("active-tools.json",await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM));
   });
   pi.on("tool_execution_end",(e,ctx)=>{
