@@ -57,3 +57,5 @@ The audit summarizes observed tool availability and calls. Measuring duplicate c
 4. Run `node scripts/verify-graph-roles.mjs matrix.json`. The verifier checks distinct sessions, overlapping runs for each pair, the working directory and a tool result containing the local marker.
 
 [Tool reference and storage](../README.md) · [Benchmark guide](benchmarks.md)
+
+`Docs:` can show a Markdown heading range and up to two local link destinations within that section. Only selected documents (at most two) are read; Markdown files are not code modules. Ask for documentation explicitly to consider a document even without a filename match.
