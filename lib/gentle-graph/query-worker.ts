@@ -1,3 +1,4 @@
+import type {GuideSource} from "./types.ts";
 import {refreshAliases,currentAliasStamp} from "./path-aliases.ts";
 import {existsSync} from "node:fs";
 import path from "node:path";
@@ -10,7 +11,7 @@ import {guideFromScope,previewTrackedGuide} from "./query-guide.ts";
 import {inspectSteps} from "./query-inspect.ts";
 import {impactSteps} from "./query-impact.ts";
 import {runAsync} from "./query-shared.ts";
-import {formatGuide,formatInspect,formatImpact} from "./format.ts";
+import {guidePublication,formatInspect,formatImpact} from "./format.ts";
 import type {Query} from "./query-session.ts";
 
 // Git discovers the first worktree scope concurrently on the parent thread.
@@ -47,6 +48,7 @@ async function handle(q:Query,prepared?:Prepared,degraded=false){
   }
   const inventory=degraded?null:prepared ? prepared[1] : await gitSessionInventory(q.root,state);
   let publication:ReturnType<typeof flushGraphWrites>;
+  let guideRows:{sources:GuideSource[];headerLines:number}|undefined;
   let text:string,partial=false,mode:string,indexed:number;
   const timings=prepared && initial.profileStart!==undefined ? {scope:0,query:0,flush:0} : undefined;
   const started=performance.now();
@@ -58,7 +60,9 @@ async function handle(q:Query,prepared?:Prepared,degraded=false){
   if(timings)timings.scope=performance.now()-started;
   mode=scope.degraded?"degraded":scope.mode;
   if(q.kind==="guide"){
-    text=formatGuide(guideFromScope(q.term,q,q.root,scope,profileCache,previews));
+    const guide=guidePublication(guideFromScope(q.term,q,q.root,scope,profileCache,previews));
+    text=guide.text;
+    guideRows={sources:guide.sources,headerLines:guide.headerLines};
     previews=undefined;
   } else if(q.kind==="inspect"){
     text=formatInspect(await runAsync(q.root,inspectSteps(q.term,q,q.root,scope,deadline),state,deadline));
@@ -81,7 +85,7 @@ async function handle(q:Query,prepared?:Prepared,degraded=false){
     timings.flush=performance.now()-started-timings.scope-timings.query;
     console.error(JSON.stringify({graphProfile:"worker",kind:q.kind,...timings}));
   }
-  const reply={text,partial,mode,indexed};
+  const reply={text,partial,mode,indexed,...(guideRows && {publication:guideRows})};
   if(state && !partial && !degraded){
     if(state.results.size>=64)state.results.delete(state.results.keys().next().value);
     // During first publication, use the observed pre-write stamp. The publish

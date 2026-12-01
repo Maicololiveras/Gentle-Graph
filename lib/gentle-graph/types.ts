@@ -115,7 +115,10 @@ export interface ImpactResult {
   affectedPatterns: PatternEntry[];
 }
 
+export interface GuideRange { symbol:string; start:number; end:number }
+export interface GuideSource extends GuideRange { file:string; associatedTest?:string }
 export interface ModuleRecommendation {
+  range?: GuideRange;
   coordinate?: string;
   caller?: string;
   associatedTest?: string;
