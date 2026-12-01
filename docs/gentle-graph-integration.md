@@ -35,6 +35,8 @@ In Gentle Graph's own checkout, ask an agent: “Use graph_inspect to locate syn
 | `worker`, `gentle-ai-worker` | Guide, inspect, impact, register pattern |
 | `verify`, `jd-judge-a`, `jd-judge-b`, `gentle-ai-verify` | Inspect, impact |
 
+After the module rows, `graph_guide` suggests one executable `read` of the first published coordinate. In a child, source fingerprints take priority over related-test hints and optional guide prose within the same response byte limit.
+
 The extension resolves the project root in this order: explicit `projectRoot`, the Pi session’s working directory, `GENTLE_WORKTREE_ROOT`, then the process working directory. If a caller or test looks unexpected, first check the active worktree and inspect the cited lines.
 
 ## Audit subagent use

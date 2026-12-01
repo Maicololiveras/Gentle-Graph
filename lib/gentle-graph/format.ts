@@ -1,4 +1,4 @@
-import type { GuideRecommendation, ImpactResult, InspectResult, PatternEntry, SymbolRef } from "./types.ts";
+import type { GuideSource, GuideRecommendation, ImpactResult, InspectResult, PatternEntry, SymbolRef } from "./types.ts";
 
 function compact(lines: string[], limit: number): string {
   const text = lines.filter(Boolean).join("\n");
@@ -36,8 +36,16 @@ function refs(values: SymbolRef[]): string[] {
 }
 
 export function formatGuide(g: GuideRecommendation): string {
+  return guidePublication(g).text;
+}
+
+export function guidePublication(g: GuideRecommendation) {
+  const top=g.recommendedModules.slice(0,3);
+  const rows=top.map(m=>[m.file,m.coordinate,m.caller && "<- "+m.caller,m.associatedTest && "test "+m.associatedTest].filter(Boolean).join(" "));
+  const first=top.find(m=>m.range);
+  const read=first?.range ? "read("+JSON.stringify({path:first.file,offset:first.range.start,limit:first.range.end-first.range.start+1})+")" : "";
   const guide = compact([
-    ...g.recommendedModules.slice(0,3).map(m=>[m.file,m.coordinate,m.caller && "<- "+m.caller,m.associatedTest && "test "+m.associatedTest].filter(Boolean).join(" ")),
+    ...rows, read,
     g.example ? "EXAMPLE: "+g.example : "",
     g.coChanged ? "CO-CHANGED: "+g.coChanged : "",
     ...g.matchingPatterns.map(p => `Reuse ${p.entry} — ${p.guidance}`),
@@ -49,14 +57,17 @@ export function formatGuide(g: GuideRecommendation): string {
     field("Stale", g.stalePatternsWarning),
     ...(!g.matchingPatterns.length && !g.recommendedModules.length ? g.suggestedPath : [])
   ], g.subgraph?.length ? 780 : 1199);
-  if (!g.subgraph?.length) return guide;
+  const lines=guide.split("\n");
+  const sources:GuideSource[]=top.flatMap((m,i)=>m.range && lines[i]===rows[i] ? [{file:m.file,...m.range,associatedTest:m.associatedTest}] : []);
+  const headerLines=Math.min(lines.length,rows.length+Number(Boolean(read)));
+  if (!g.subgraph?.length) return {text:guide,sources,headerLines};
   const blocks = g.subgraph.map(m => compact([
     m.symbol.id + ":" + m.symbol.line,
     ...[["Calls", m.callees], ["Called by", m.callers], ["Implemented by", m.implementations ?? []]].map(([label, items]: [string, SymbolRef[]]) =>
       compact([field(label, refs(items).slice(0, 3))],115)),
     m.snippet.split("\n").slice(0,10).join("\n")
   ], 730));
-  return compact([guide, ...blocks], 3000);
+  return {text:compact([guide, ...blocks], 3000),sources,headerLines};
 }
 
 export function formatInspect(matches: InspectResult[]): string {

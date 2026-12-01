@@ -19,6 +19,9 @@ export function replayGuides(events, start, verifiedEdits = new Set()) {
       offset:read?.offset??null,limit:read?.limit??null,
       usedRange:read && suggestions ? Boolean(bounded && suggestions.some(s=>s.file===read.file &&
         read.offset<=s.end && read.offset+read.limit-1>=s.start)) : null,
+      exactRange:read && suggestions ? Boolean(bounded && suggestions.some(s=>s.file===read.file &&
+        read.offset===s.start && read.limit===s.end-s.start+1)) : null,
+      requestedLines:Number.isInteger(read?.limit)?read.limit:null,
       repeatedSearches:repeated,firstVerifiedEditMs:edit && Number.isFinite(start)?edit.time-start:null});
   }
   return reports;

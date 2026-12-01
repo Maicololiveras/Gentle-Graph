@@ -1,3 +1,4 @@
+import type {GuideSource} from "./types.ts";
 import { protocolLiteral } from "./protocol-name.ts";
 import path from "node:path";
 import {existsSync} from "node:fs";
@@ -16,6 +17,7 @@ export interface Query {
 }
 
 interface WorkerReply {
+  publication?:{sources:GuideSource[];headerLines:number};
   cacheHit:boolean | null;
   text:string;
   mode:string;

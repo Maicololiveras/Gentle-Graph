@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {it} from 'node:test';
+import {execFileSync} from 'node:child_process';
+import extension from '../extensions/gentle-graph.ts';
+import {closeQuerySessions} from '../lib/gentle-graph/query-session.ts';
+import {receiveEvidence} from '../lib/gentle-graph/task-evidence.ts';
+import {formatGuide} from '../lib/gentle-graph/format.ts';
 import {graphGuide} from '../lib/gentle-graph/index.ts';
 
 const intents = [
@@ -11,7 +16,7 @@ const intents = [
   'Locate existing subagent tool grant/revoke config loader literal per-name API, unknown agent warnings and normal discovery, tests and docs',
   'Locate subagent tool overrides configuration per agent global project merge unknown agent warning and discovery caching plus tests',
 ];
-for (const [i, intent] of intents.entries()) it(`keeps the overlay owner and discovery caller for measured intent ${i+1}`, t => {
+for (const [i, intent] of intents.entries()) it(`keeps the overlay owner and discovery caller for measured intent ${i+1}`, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guide-owner-'));
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));
   const files = {
@@ -26,6 +31,28 @@ for (const [i, intent] of intents.entries()) it(`keeps the overlay owner and dis
   assert.ok(top.some(m=>m.file==='agents-config.ts'), 'missing caller');
   const owner = top.find(m=>m.file==='agent-tool-overlay.ts');
   assert.ok(owner, `missing owner: ${top.map(m=>m.file)}`);
+  if (i===0) {
+    const git=(...args:string[])=>execFileSync('git',args,{cwd:root});
+    git('init','-q');git('add','--',...Object.keys(files));git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');
+    type Tool={name:string;execute:(id:string,p:{intent:string;projectRoot:string;includeSnippets:boolean})=>Promise<{content:{text:string}[]}>};
+    let guideTool!:Tool;
+    extension({registerTool(tool:Tool){if(tool.name==='graph_guide')guideTool=tool;},on(){}} as unknown as Parameters<typeof extension>[0]);
+    const prior=process.env.GENTLE_PI_AGENTS_CHILD;
+    try {
+      process.env.GENTLE_PI_AGENTS_CHILD='1';
+      for(const includeSnippets of [false,true]){
+        const {content}=await guideTool.execute('owner',{intent,projectRoot:root,includeSnippets});
+        const text=content[0].text,lines=text.split('\n');
+        assert.ok(Buffer.byteLength(text)<=(includeSnippets?3000:1199));
+        assert.ok(lines.slice(0,3).some(line=>line.startsWith(owner.file+' ')),text);
+        assert.match(lines[3],/^read\(/);assert.equal(lines.filter(line=>line.startsWith('read(')).length,1);
+        assert.ok(receiveEvidence(root,text).includes('Use read '+owner.file+' offset='),text);
+      }
+    } finally {
+      if(prior===undefined)delete process.env.GENTLE_PI_AGENTS_CHILD;else process.env.GENTLE_PI_AGENTS_CHILD=prior;
+      await closeQuerySessions();
+    }
+  }
   if (i===1) {
     const range = owner.coordinate?.match(/ L(\d+)-(\d+)/);
     assert.ok(range);
@@ -41,6 +68,8 @@ it('keeps both named operations and the literal coordinate', t=>{
     "export function loadToolOverlays(){\n  return 'agent_tool_overlay';\n}\n\nexport function applyToolOverlay(value:string){\n  return value;\n}\n");
   const guide=graphGuide('loadToolOverlays applyToolOverlay agent_tool_overlay',{projectRoot:root});
   assert.equal(guide.recommendedModules[0]?.coordinate,'loadToolOverlays,applyToolOverlay L1-7 agent_tool_overlay @2');
+  assert.deepEqual(guide.recommendedModules[0].range,{symbol:'loadToolOverlays,applyToolOverlay',start:1,end:7});
+  assert.ok(formatGuide(guide).split('\n').includes('read({"path":"agent-tool-overlay.ts","offset":1,"limit":7})'));
 });
 
 it('keeps a literal outside the named operations within the advertised range',t=>{

@@ -8,6 +8,10 @@ it("joins completed guides to later reads within one child, including nested too
  const events=[search,guide,{...read,time:2},{...read,session:"parent"},read,{...search,time:5},{...read,tool:"edit",id:"e",time:8}];
  const [result]=replayGuides(events,1,new Set(["child/e"]));
  assert.equal(result.usedRange,true);assert.equal(result.firstVerifiedEditMs,7);assert.equal(result.repeatedSearches,1);
+ for (const [offset,limit,exact] of [[5,5,true],[1,200,false],[5,3,false]] as const){
+   const [r]=replayGuides([guide,{...read,offset,limit}],1);
+   assert.equal(r.exactRange,exact);assert.equal(r.requestedLines,limit);assert.equal(r.usedRange,true);
+ }
  const [other]=replayGuides([guide,{...read,file:"other.ts"}],1);
  assert.equal(other.usedRange,false);assert.equal(other.firstVerifiedEditMs,null);
 });

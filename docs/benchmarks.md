@@ -70,3 +70,5 @@ The launcher uses `openai-codex/gpt-6.2-sol` with high reasoning and the selecte
 Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-a691e39-c9b59ea`. Each run has its own evidence directory. Read `summary.json` and `informe-abc.md` alongside per-arm transcripts, patches and verification logs. Savings are `100 × (reference − C) / reference`; positive values mean C used less. A preflight failure produces no comparable rounds.
 
 [Project overview](../README.md) · [Contributor checks](../CONTRIBUTING.md)
+
+In `guideReplay`, `usedRange` means the next read overlaps a suggested range in the same file. `exactRange` requires both boundaries to match; `requestedLines` is the requested limit (null if absent), not the number of lines returned.

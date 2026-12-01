@@ -1,3 +1,4 @@
+import type {GuideSource} from "./types.ts";
 import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
@@ -53,18 +54,21 @@ function fingerprint(root:string,file:string){
     return createHash("sha256").update(fs.readFileSync(target)).digest("hex");
   }catch{return;}
 }
-export function packEvidence(root:string,guide:string,budget=6000){
-  const entries:Entry[]=[];
-  for(const line of guide.split("\n").slice(0,3)){
+function legacySources(guide:string):GuideSource[]{
+  return guide.split("\n").slice(0,3).flatMap(line=>{
     const match=/^(.+?\.\w+) ([^\s]+) L(\d+)-(\d+)/.exec(line);
-    if(!match)continue;
-    const [,file,symbol,start,end]=match;
+    return match ? [{file:match[1],symbol:match[2],start:+match[3],end:+match[4],associatedTest:line.match(/ test (.+)$/)?.[1]}] : [];
+  });
+}
+export function packEvidence(root:string,guide:string|GuideSource[],budget=6000){
+  const entries:Entry[]=[],tests:Entry[]=[];
+  for(const {file,symbol,start,end,associatedTest:test} of typeof guide==="string"?legacySources(guide):guide){
     const sha256=fingerprint(root,file);
-    if(sha256)entries.push({file,symbol,start:+start,end:+end,role:"source",sha256});
-    const test=line.match(/ test (.+)$/)?.[1];
+    if(sha256)entries.push({file,symbol,start,end,role:"source",sha256});
     const testHash=test && fingerprint(root,test);
-    if(testHash)entries.push({file:test,symbol:"",start:1,end:1,role:"related-test",sha256:testHash});
+    if(test && testHash)(typeof guide==="string"?entries:tests).push({file:test,symbol:"",start:1,end:1,role:"related-test",sha256:testHash});
   }
+  entries.push(...tests);
   if(!entries.length)return "";
   let revision:string;
   try{revision=evidenceHead(root);}
