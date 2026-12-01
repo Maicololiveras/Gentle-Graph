@@ -23,6 +23,19 @@ it('packs the verified HEAD of each worktree without requiring git on a warm rep
     try{process.env.PATH=dir;assert.equal(revision(pack(cwd)),expected);}finally{process.env.PATH=original;}
   };
   repeat(root);repeat(child);
+  // A shared checkout requiring an explicit Git trust exception must consult
+  // current policy on every pack, unlike the ordinary owned checkout above.
+  const overrides={GIT_TEST_ASSUME_DIFFERENT_OWNER:'1',GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'safe.directory',GIT_CONFIG_VALUE_0:'*'};
+  const saved=Object.fromEntries(Object.keys(overrides).map(key=>[key,process.env[key]]));
+  try{
+    Object.assign(process.env,overrides);
+    assert.equal(revision(pack(child)),git(child,'rev-parse','HEAD'));
+    process.env.PATH=dir;
+    assert.equal(pack(child),'');
+  }finally{
+    process.env.PATH=original;
+    for(const [key,value] of Object.entries(saved))if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
   git(root,'pack-refs','--all','--prune');repeat(root);
   git(child,'switch','-qc','linked-test');repeat(child);
   const nested=path.join(child,'src');fs.mkdirSync(nested);fs.copyFileSync(path.join(child,'a.ts'),path.join(nested,'a.ts'));

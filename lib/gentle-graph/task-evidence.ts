@@ -3,16 +3,38 @@ import path from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {diskHead} from "./git-head.ts";
+import {rootLayout} from "./clean-index.ts";
 
 // Reuse only the last Git-confirmed (root, OID) pair. Read the ref on every
 // pack: a checkout, commit or new worktree must not inherit stale identity.
-let verified: {root:string; revision:string} | undefined;
+let verified: {root:string; revision:string; ownership:string} | undefined;
+function ownershipStamp(root:string){
+  const layout=rootLayout(root);
+  if(!layout || process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER || process.env.SUDO_UID)return;
+  try{
+    // Git checks the worktree, gitfile and gitdir. A replacement or ownership
+    // change invalidates its earlier decision, including on NTFS (ctime).
+    return [...new Set([root,path.join(root,".git"),layout.dir,layout.common])].map(file=>{
+      const stat=fs.statSync(file,{bigint:true});
+      if(!stat.ino || !stat.ctimeNs)throw Error("unavailable identity");
+      return [fs.realpathSync(file),stat.dev,stat.ino,stat.uid,stat.ctimeNs].join(":");
+    }).join("\n");
+  }catch{return;}
+}
 function evidenceHead(root:string){
-  const observed=diskHead(root);
-  if(observed && verified?.root===root && verified.revision===observed)return observed;
-  const revision=execFileSync("git",["rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();
-  if(observed===revision)verified={root,revision};
-  return revision;
+  const observed=diskHead(root),ownership=observed && ownershipStamp(root);
+  if(ownership && verified?.root===root && verified.revision===observed && verified.ownership===ownership)return observed;
+  const gitHead=(options:string[])=>execFileSync("git",[...options,"rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();
+  if(observed && ownership){
+    // Reset the allow-list for this probe only. Never memoize an answer
+    // that depends on a revocable safe.directory exception.
+    try{
+      const revision=gitHead(["-c","safe.directory="]);
+      if(observed===revision)verified={root,revision,ownership};
+      return revision;
+    }catch{ /* A shared checkout needs Git's current, unmodified policy. */ }
+  }
+  return gitHead([]);
 }
 
 const prefix="GG-EVIDENCE/1 ";
