@@ -5,9 +5,8 @@ import {execFileSync} from "node:child_process";
 import {diskHead} from "./git-head.ts";
 import {rootLayout} from "./clean-index.ts";
 
-// Reuse only the last Git-confirmed (root, OID) pair. Read the ref on every
-// pack: a checkout, commit or new worktree must not inherit stale identity.
-let verified: {root:string; revision:string; ownership:string} | undefined;
+// Read the ref and ownership on every pack, even for cached worktrees.
+const verified = new Map<string,{revision:string; ownership:string}>();
 function ownershipStamp(root:string){
   const layout=rootLayout(root);
   if(!layout || process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER || process.env.SUDO_UID)return;
@@ -23,14 +22,19 @@ function ownershipStamp(root:string){
 }
 function evidenceHead(root:string){
   const observed=diskHead(root),ownership=observed && ownershipStamp(root);
-  if(ownership && verified?.root===root && verified.revision===observed && verified.ownership===ownership)return observed;
+  const cached=verified.get(root);
+  if(ownership && cached && cached.revision===observed && cached.ownership===ownership)return observed;
   const gitHead=(options:string[])=>execFileSync("git",[...options,"rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();
   if(observed && ownership){
     // Reset the allow-list for this probe only. Never memoize an answer
     // that depends on a revocable safe.directory exception.
     try{
       const revision=gitHead(["-c","safe.directory="]);
-      if(observed===revision)verified={root,revision,ownership};
+      if(observed===revision){
+        verified.delete(root);
+        if(verified.size>=8)verified.delete(verified.keys().next().value!);
+        verified.set(root,{revision,ownership});
+      }
       return revision;
     }catch{ /* A shared checkout needs Git's current, unmodified policy. */ }
   }

@@ -31,15 +31,15 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
     const ranked: { file: string; score: number }[] = [];
     const pathOnly = !priorities.size && !matches.size && !referenced.size && !dirty.size;
     let names=normalizedInventories.get(files);
-    if(!names){names=files.map(file=>file.toLowerCase());normalizedInventories.set(files,names);}
     // Every hit has the same score in this case. The general loop would
     // walk the rest of a large inventory even after its stable top 15 is full.
     if(pathOnly && tokens.length===1){
       for(let i=0;i<files.length && ranked.length<15;i++){
-        if(names[i].includes(tokens[0]) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
+        if((names?.[i] ?? files[i].toLowerCase()).includes(tokens[0]) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
       }
       return ranked;
     }
+    if(!names){names=files.map(file=>file.toLowerCase());normalizedInventories.set(files,names);}
     for (let i=0;i<files.length;i++) {
       const file=files[i],name=names[i];
       let score = (priorities.get(file) ?? 0) + Number(matches.has(file))*4 + Number(referenced.size > 0 && referenced.has(file)) + Number(dirty.size > 0 && dirty.has(file));
@@ -183,7 +183,12 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       break;
     }
   }
-  const identifiers = new Set(intent.match(/[$\w]+/g) ?? []);
+  // Bare prose is not a symbol reference. Accept code-like names, or
+  // ordinary identifiers explicitly marked with backticks or call syntax.
+  const identifiers = new Set<string>();
+  for(const m of intent.matchAll(/`([$_\p{ID_Start}][$\p{ID_Continue}]*)`|([$_\p{ID_Start}][$\p{ID_Continue}]*)(\s*\()?/gu)){
+    if(m[1] || m[3] || /[a-z][A-Z]|[_$]/.test(m[2]))identifiers.add(m[1] ?? m[2]);
+  }
   for (const module of top) {
     const node=index.files[module.file];
     const operations=node.symbols.filter(s=>s.exported && (s.kind==="function" || s.kind==="method" || s.kind==="const"));
@@ -197,9 +202,17 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       module.associatedTest=testByStem.get(path.posix.parse(module.file).name);
       continue;
     }
-    const range = named.length > 1 ? named : [symbol];
-    const start = Math.min(site?.line ?? Infinity,...range.map(op => op.line));
-    const end = Math.max(site?.line ?? 0,...range.map(op => op.endLine));
+    let range = named.length > 1 ? named : [symbol];
+    let start = Math.min(site?.line ?? Infinity,...range.map(op => op.line));
+    let end = Math.max(site?.line ?? 0,...range.map(op => op.endLine));
+    if(range.length>1 && end-start+1>100){
+      range=[symbol]; start=symbol.line; end=symbol.endLine;
+      if(site && (site.line<start || site.line>end)){
+        module.coordinate=site.literal+" L"+site.line+"-"+site.line;
+        module.associatedTest=testByStem.get(path.posix.parse(module.file).name);
+        continue;
+      }
+    }
     module.coordinate=range.map(op => op.name).join(",")+" L"+start+"-"+end + (site ? " "+site.literal+" @"+site.line : "");
     const short=symbol.name.split(/::|\./).at(-1);
     const callers=lookup.callersByName.get(symbol.name)??(lookup.symbolByName.get(short)?.length===1?lookup.callersByName.get(short):[])??[];

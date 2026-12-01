@@ -50,3 +50,19 @@ it('keeps a literal outside the named operations within the advertised range',t=
   const guide=graphGuide('loadToolOverlays applyToolOverlay agent_tool_overlay',{projectRoot:root});
   assert.equal(guide.recommendedModules[0]?.coordinate,'loadToolOverlays,applyToolOverlay L1-4 agent_tool_overlay @4');
 });
+
+for (const [intent,gap,combined] of [
+  ['get config and run tests',0,false],
+  ['config: `get` and run()',0,true],
+  ['loadToolOverlays applyToolOverlay',200,false],
+] as const) it(`bounds explicit guide coordinates: ${intent}`,t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-explicit-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const names=gap ? ['loadToolOverlays','applyToolOverlay'] : ['get','run'];
+  fs.writeFileSync(path.join(root,'config.ts'),`export function ${names[0]}(){}
+${String.fromCharCode(10).repeat(gap)}export function ${names[1]}(){}`);
+  const coordinate=graphGuide(intent,{projectRoot:root}).recommendedModules[0]?.coordinate;
+  assert.ok(coordinate);
+  if(combined)assert.equal(coordinate,'get,run L1-2');
+  else assert.match(coordinate,/^\w+ L(\d+)-\1$/);
+});

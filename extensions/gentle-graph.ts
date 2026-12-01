@@ -203,7 +203,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
           const received=receiveEvidence(ctx.cwd,prompt);
           if(received){
             appendSystemPromptOnce(options,received);
-            if(/^Use read /m.test(received))return;
+            if(/^Use read /m.test(received) && !/^Revalidate /m.test(received))return;
           }
         }
         const hint=graphHint(selectedTools);
