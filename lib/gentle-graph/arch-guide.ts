@@ -115,19 +115,27 @@ export function rankModules(index: GraphIndex, tokens: string[], limit: number, 
     // Rank the called operation first. Whole-module relevance breaks ties.
     const intent = new Set(tokens);
     let implementation: ModuleRecommendation | undefined;
-    let bestMatches = 0;
+    let bestMatches = 0, bestOperations = 0;
+    const counted = new Set<string>();
     for (const module of ranked) {
       if (module.file === entry.path || !imports.has(module.file)) continue;
+      let strongest = 0, operations = 0;
+      counted.clear();
       for (const name of index.files[module.file].exports) {
-        if (!calls.has(name)) continue;
+        if (!calls.has(name) || counted.has(name)) continue;
         const matches = tokenizeIntent(name).filter(word =>
           intent.has(word) || intent.has(word + "ing") ||
           (word.endsWith("e") && intent.has(word.slice(0, -1) + "ing"))
         ).length;
-        if (matches > bestMatches || matches>0 && matches===bestMatches && module.score>implementation.score) {
-          bestMatches = matches;
-          implementation = module;
-        }
+        if (matches) { counted.add(name); strongest = Math.max(strongest, matches); operations++; }
+      }
+      // When the strongest operation ties, prefer evidence from additional
+      // called operations before falling back to whole-module relevance.
+      if (operations && (strongest > bestMatches || strongest === bestMatches &&
+          (operations > bestOperations || operations === bestOperations && module.score > (implementation?.score ?? 0)))) {
+        bestMatches = strongest;
+        bestOperations = operations;
+        implementation = module;
       }
     }
     const slot = Math.min(2, scoredModules.length - 1);

@@ -201,7 +201,10 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
         if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && selectedTools?.includes("read") && prompt.includes("GG-EVIDENCE/1 ")){
           const {receiveEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
           const received=receiveEvidence(ctx.cwd,prompt);
-          if(received){appendSystemPromptOnce(options,received);return;}
+          if(received){
+            appendSystemPromptOnce(options,received);
+            if(/^Use read /m.test(received) && !/^Revalidate /m.test(received))return;
+          }
         }
         const hint=graphHint(selectedTools);
         if(hint)appendSystemPromptOnce(options,hint);

@@ -2,6 +2,44 @@ import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
+import {diskHead} from "./git-head.ts";
+import {rootLayout} from "./clean-index.ts";
+
+// Read the ref and ownership on every pack, even for cached worktrees.
+const verified = new Map<string,{revision:string; ownership:string}>();
+function ownershipStamp(root:string){
+  const layout=rootLayout(root);
+  if(!layout || process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER || process.env.SUDO_UID)return;
+  try{
+    // Git checks the worktree, gitfile and gitdir. A replacement or ownership
+    // change invalidates its earlier decision, including on NTFS (ctime).
+    return [...new Set([root,path.join(root,".git"),layout.dir,layout.common])].map(file=>{
+      const stat=fs.statSync(file,{bigint:true});
+      if(!stat.ino || !stat.ctimeNs)throw Error("unavailable identity");
+      return [fs.realpathSync(file),stat.dev,stat.ino,stat.uid,stat.ctimeNs].join(":");
+    }).join("\n");
+  }catch{return;}
+}
+function evidenceHead(root:string){
+  const observed=diskHead(root),ownership=observed && ownershipStamp(root);
+  const cached=verified.get(root);
+  if(ownership && cached && cached.revision===observed && cached.ownership===ownership)return observed;
+  const gitHead=(options:string[])=>execFileSync("git",[...options,"rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();
+  if(observed && ownership){
+    // Reset the allow-list for this probe only. Never memoize an answer
+    // that depends on a revocable safe.directory exception.
+    try{
+      const revision=gitHead(["-c","safe.directory="]);
+      if(observed===revision){
+        verified.delete(root);
+        if(verified.size>=8)verified.delete(verified.keys().next().value!);
+        verified.set(root,{revision,ownership});
+      }
+      return revision;
+    }catch{ /* A shared checkout needs Git's current, unmodified policy. */ }
+  }
+  return gitHead([]);
+}
 
 const prefix="GG-EVIDENCE/1 ";
 type Entry={file:string;role:string;symbol:string;start:number;end:number;sha256:string};
@@ -29,7 +67,7 @@ export function packEvidence(root:string,guide:string,budget=6000){
   }
   if(!entries.length)return "";
   let revision:string;
-  try{revision=execFileSync("git",["rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();}
+  try{revision=evidenceHead(root);}
   catch{return "";}
   while(entries.length){
     const block=prefix+JSON.stringify({revision,entries});
