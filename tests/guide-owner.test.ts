@@ -42,3 +42,11 @@ it('keeps both named operations and the literal coordinate', t=>{
   const guide=graphGuide('loadToolOverlays applyToolOverlay agent_tool_overlay',{projectRoot:root});
   assert.equal(guide.recommendedModules[0]?.coordinate,'loadToolOverlays,applyToolOverlay L1-7 agent_tool_overlay @2');
 });
+
+it('keeps a literal outside the named operations within the advertised range',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-external-site-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(root,'ops.ts'),"export function loadToolOverlays(){}\nexport function applyToolOverlay(){}\nexport function dispatch(){\n  return 'agent_tool_overlay';\n}");
+  const guide=graphGuide('loadToolOverlays applyToolOverlay agent_tool_overlay',{projectRoot:root});
+  assert.equal(guide.recommendedModules[0]?.coordinate,'loadToolOverlays,applyToolOverlay L1-4 agent_tool_overlay @4');
+});

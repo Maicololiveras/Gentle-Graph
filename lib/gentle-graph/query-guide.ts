@@ -198,7 +198,8 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       continue;
     }
     const range = named.length > 1 ? named : [symbol];
-    const start = Math.min(...range.map(op => op.line)), end = Math.max(...range.map(op => op.endLine));
+    const start = Math.min(site?.line ?? Infinity,...range.map(op => op.line));
+    const end = Math.max(site?.line ?? 0,...range.map(op => op.endLine));
     module.coordinate=range.map(op => op.name).join(",")+" L"+start+"-"+end + (site ? " "+site.literal+" @"+site.line : "");
     const short=symbol.name.split(/::|\./).at(-1);
     const callers=lookup.callersByName.get(symbol.name)??(lookup.symbolByName.get(short)?.length===1?lookup.callersByName.get(short):[])??[];
