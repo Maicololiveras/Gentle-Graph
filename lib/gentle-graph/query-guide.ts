@@ -190,14 +190,14 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const score=(s:CodeSymbol)=> (module.file===entry?.path && s.calls.some(c=>neighborExports.has(c))?12:0)+(entryCalls.has(s.name)?6:0)+words.filter(w=>s.name.toLowerCase().includes(w)).length*2
       +Number(s.calls.length>0);
     const site=sites.find(s=>s.file===module.file);
-    const symbol=site ? containingSymbol(node.symbols,site.line) : operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
+    const named = operations.filter(op => identifiers.has(op.name));
+    const symbol=site ? containingSymbol(node.symbols,site.line) ?? (named.length>1 ? named[0] : undefined) : operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
     if (!symbol) {
       if(site) module.coordinate = site.literal+" L"+site.line+"-"+site.line;
       module.associatedTest=testByStem.get(path.posix.parse(module.file).name);
       continue;
     }
-    const named = operations.filter(op => identifiers.has(op.name));
-    const range = !site && named.length > 1 ? named : [symbol];
+    const range = named.length > 1 ? named : [symbol];
     const start = Math.min(...range.map(op => op.line)), end = Math.max(...range.map(op => op.endLine));
     module.coordinate=range.map(op => op.name).join(",")+" L"+start+"-"+end + (site ? " "+site.literal+" @"+site.line : "");
     const short=symbol.name.split(/::|\./).at(-1);

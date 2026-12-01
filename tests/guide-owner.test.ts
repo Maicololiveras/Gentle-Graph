@@ -33,3 +33,12 @@ for (const [i, intent] of intents.entries()) it(`keeps the overlay owner and dis
       assert.ok(+range[1]<=start && +range[2]>=end, `${symbol} outside ${owner.coordinate}`);
   }
 });
+
+it('keeps both named operations and the literal coordinate', t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-literal-range-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(root,'agent-tool-overlay.ts'),
+    "export function loadToolOverlays(){\n  return 'agent_tool_overlay';\n}\n\nexport function applyToolOverlay(value:string){\n  return value;\n}\n");
+  const guide=graphGuide('loadToolOverlays applyToolOverlay agent_tool_overlay',{projectRoot:root});
+  assert.equal(guide.recommendedModules[0]?.coordinate,'loadToolOverlays,applyToolOverlay L1-7 agent_tool_overlay @2');
+});
