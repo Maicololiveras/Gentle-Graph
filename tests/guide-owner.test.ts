@@ -54,6 +54,7 @@ it('keeps a literal outside the named operations within the advertised range',t=
 for (const [intent,gap,combined] of [
   ['get config and run tests',0,false],
   ['config: `get` and run()',0,true],
+  ['`config.get` and `config.run`',0,true],
   ['loadToolOverlays applyToolOverlay',200,false],
 ] as const) it(`bounds explicit guide coordinates: ${intent}`,t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-explicit-'));

@@ -186,7 +186,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   // Bare prose is not a symbol reference. Accept code-like names, or
   // ordinary identifiers explicitly marked with backticks or call syntax.
   const identifiers = new Set<string>();
-  for(const m of intent.matchAll(/`([$_\p{ID_Start}][$\p{ID_Continue}]*)`|([$_\p{ID_Start}][$\p{ID_Continue}]*)(\s*\()?/gu)){
+  for(const m of intent.matchAll(/`(?:[$_\p{ID_Start}][$\p{ID_Continue}]*\.)*([$_\p{ID_Start}][$\p{ID_Continue}]*)`|([$_\p{ID_Start}][$\p{ID_Continue}]*)(\s*\()?/gu)){
     if(m[1] || m[3] || /[a-z][A-Z]|[_$]/.test(m[2]))identifiers.add(m[1] ?? m[2]);
   }
   for (const module of top) {
