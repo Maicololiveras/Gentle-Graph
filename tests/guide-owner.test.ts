@@ -60,9 +60,17 @@ for (const [intent,gap,combined] of [
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const names=gap ? ['loadToolOverlays','applyToolOverlay'] : ['get','run'];
   fs.writeFileSync(path.join(root,'config.ts'),`export function ${names[0]}(){}
-${String.fromCharCode(10).repeat(gap)}export function ${names[1]}(){}`);
+${'\n'.repeat(gap)}export function ${names[1]}(){}`);
   const coordinate=graphGuide(intent,{projectRoot:root}).recommendedModules[0]?.coordinate;
   assert.ok(coordinate);
   if(combined)assert.equal(coordinate,'get,run L1-2');
   else assert.match(coordinate,/^\w+ L(\d+)-\1$/);
+});
+
+it('retains the primary symbol instead of a distant literal on overflow',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-span-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const lines=['export function saveOrder(){}','export function shipOrder(){}',...Array(98).fill(''),"console.log('order_dispatch_state')"];
+  fs.writeFileSync(path.join(root,'ops.ts'),lines.join('\n'));
+  assert.equal(graphGuide('saveOrder shipOrder order_dispatch_state',{projectRoot:root}).recommendedModules[0]?.coordinate,'saveOrder L1-1');
 });

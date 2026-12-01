@@ -33,9 +33,9 @@ it('keeps verify recovery tools when worker evidence has no fresh read coordinat
     assert.equal(await prompt(normal,role),read+'\n'+test);
     assert.equal(await prompt(reduced,role),read);
   }
-  const mixed=packEvidence(cwd,[text,'a.test.ts a L1-1'].join(String.fromCharCode(10)),1199);
+  const mixed=packEvidence(cwd,[text,'a.test.ts a L1-1'].join('\n'),1199);
   fs.appendFileSync(path.join(cwd,'a.ts'),' // worker edit');
-  assert.equal(await prompt(mixed,'verify'),['Revalidate a.ts',test,'Use read a.test.ts offset=1 limit=1','',hints].join(String.fromCharCode(10)));
+  assert.equal(await prompt(mixed,'verify'),['Revalidate a.ts',test,'Use read a.test.ts offset=1 limit=1','',hints].join('\n'));
   assert.equal(await prompt(normal,'verify'),'Revalidate a.ts\n'+test+'\n\n'+hints);
   assert.equal(await prompt(reduced,'verify'),'Revalidate a.ts\n\n'+hints);
 });

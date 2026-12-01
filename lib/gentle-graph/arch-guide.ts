@@ -116,18 +116,18 @@ export function rankModules(index: GraphIndex, tokens: string[], limit: number, 
     const intent = new Set(tokens);
     let implementation: ModuleRecommendation | undefined;
     let bestMatches = 0, bestOperations = 0;
+    const counted = new Set<string>();
     for (const module of ranked) {
       if (module.file === entry.path || !imports.has(module.file)) continue;
       let strongest = 0, operations = 0;
-      const exported = index.files[module.file].exports;
-      for (let i=0; i<exported.length; i++) {
-        const name=exported[i];
-        if (!calls.has(name)) continue;
+      counted.clear();
+      for (const name of index.files[module.file].exports) {
+        if (!calls.has(name) || counted.has(name)) continue;
         const matches = tokenizeIntent(name).filter(word =>
           intent.has(word) || intent.has(word + "ing") ||
           (word.endsWith("e") && intent.has(word.slice(0, -1) + "ing"))
         ).length;
-        if (matches && exported.indexOf(name)===i) { strongest = Math.max(strongest, matches); operations++; }
+        if (matches) { counted.add(name); strongest = Math.max(strongest, matches); operations++; }
       }
       // When the strongest operation ties, prefer evidence from additional
       // called operations before falling back to whole-module relevance.

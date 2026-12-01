@@ -207,13 +207,8 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     let end = Math.max(site?.line ?? 0,...range.map(op => op.endLine));
     if(range.length>1 && end-start+1>100){
       range=[symbol]; start=symbol.line; end=symbol.endLine;
-      if(site && (site.line<start || site.line>end)){
-        module.coordinate=site.literal+" L"+site.line+"-"+site.line;
-        module.associatedTest=testByStem.get(path.posix.parse(module.file).name);
-        continue;
-      }
     }
-    module.coordinate=range.map(op => op.name).join(",")+" L"+start+"-"+end + (site ? " "+site.literal+" @"+site.line : "");
+    module.coordinate=range.map(op => op.name).join(",")+" L"+start+"-"+end + (site && site.line>=start && site.line<=end ? " "+site.literal+" @"+site.line : "");
     const short=symbol.name.split(/::|\./).at(-1);
     const callers=lookup.callersByName.get(symbol.name)??(lookup.symbolByName.get(short)?.length===1?lookup.callersByName.get(short):[])??[];
     const caller=callers.find(s=>s.file===entry?.path && s.file!==module.file) ?? callers.find(s=>s.file!==module.file);
