@@ -94,7 +94,7 @@ function checkIndex(cgDir,arm){
 
 export async function runABC(argv){
   if(argv.includes("--help")){
-    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset GENTLE_ABC_MCP_CONFIG and CODEGRAPH_PREPARE_ARGV: ABC uses the pinned native pi-codegraph package and CLI initializer. NODE_EXTRA_CA_CERTS is passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
+    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset GENTLE_ABC_MCP_CONFIG and CODEGRAPH_PREPARE_ARGV: ABC uses the pinned native pi-codegraph package and CLI initializer. NODE_EXTRA_CA_CERTS and Node environment proxy settings are passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
     return;
   }
   if(process.env.CODEGRAPH_PREPARE_ARGV!==undefined)
@@ -252,11 +252,12 @@ export async function runABC(argv){
 
 export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retained,inherited=process.env},runSession){
   const {cwd,env,folder,arm}=e;
-  const caKey=Object.keys(inherited).find(key=>key.toUpperCase()==="NODE_EXTRA_CA_CERTS");
-  const ca=caKey && inherited[caKey];
+  const transportKeys=["NODE_EXTRA_CA_CERTS","NODE_USE_ENV_PROXY","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"];
+  const transport=Object.fromEntries(Object.entries(inherited).map(([name,value])=>[name.toUpperCase(),value])
+    .filter(([name])=>transportKeys.includes(name)));
   console.log("Round",e.r,names[arm]);
   const start=Date.now(),begin=performance.now();
-  const exit=await runSession(ca?{...e,env:{...env,NODE_EXTRA_CA_CERTS:ca}}:e);
+  const exit=await runSession({...e,env:{...env,...transport}});
   const elapsedMs=performance.now()-begin;
   retained.add(cwd);
   save(path.join(folder,"agent-timing.json"),{start,elapsedMs,agentExit:exit,cwd});

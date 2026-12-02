@@ -195,10 +195,12 @@ test("ABC gives only B the pinned package and scopes all agent homes and package
       const inherited={Path:"ambient-path",SystemRoot:"windows-root",HOME:"ambient-home",GENTLE_SHELL_HOME:"ambient-shell",
         npm_config_prefix:"ambient-prefix",NODE_OPTIONS:"ambient-node-options",NODE_PATH:"ambient-modules",NODE_V8_COVERAGE:"ambient-coverage",
         GENTLE_PI_AGENTS_CHILD:"1",GENTLE_ABC_CONTROL_ROLE:"worker",GENTLE_ABC_KEEP_HOST_IPC:"1",CODEGRAPH_DIR:"ambient-db",
-        GIT_DIR:"ambient-repo",TEMP:"ambient-temp",TMP:"ambient-tmp",NODE_EXTRA_CA_CERTS:"fixture-ca.pem"};
+        GIT_DIR:"ambient-repo",TEMP:"ambient-temp",TMP:"ambient-tmp",NODE_EXTRA_CA_CERTS:"fixture-ca.pem",
+        NODE_USE_ENV_PROXY:"1",HTTP_PROXY:"fixture-http",HTTPS_PROXY:"fixture-https",NO_PROXY:"fixture-exclusion"};
       const env=armEnvironment({cwd,home,agent,profile,arm,folder:root,binDir,cleanupCheck:true,inherited});
       for(const name of ["NODE_OPTIONS","NODE_PATH","NODE_V8_COVERAGE","GENTLE_PI_AGENTS_CHILD","GENTLE_ABC_CONTROL_ROLE",
-        "GENTLE_ABC_KEEP_HOST_IPC","CODEGRAPH_DIR","GIT_DIR","NODE_EXTRA_CA_CERTS"])assert.equal(env[name],undefined,name);
+        "GENTLE_ABC_KEEP_HOST_IPC","CODEGRAPH_DIR","GIT_DIR","NODE_EXTRA_CA_CERTS","NODE_USE_ENV_PROXY","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"])
+        assert.equal(env[name],undefined,name);
       assert.equal(env.SystemRoot,"windows-root");
       assert.equal(env.GENTLE_PI_ORCHESTRATOR_MODE,profile==="delegated"?"full-delegation":undefined);
       assert.equal(env.TEMP,path.join(home,"tmp"));
@@ -264,6 +266,8 @@ test("B rejects replacement checkout content and snapshots the original pinned b
 
   const {deflateSync}=await import("node:zlib");
   fs.writeFileSync(file,pinned);
+  const remote=path.join(temp,"fixture-remote.git");
+  git("clone","--bare","--no-hardlinks","-q",root,remote);
   const corrupt=(type,oid)=>{
     const loose=path.join(root,".git","objects",oid.slice(0,2),oid.slice(2));
     const previous=fs.readFileSync(loose), header=Buffer.from(`${type} 0\0`);
@@ -287,6 +291,15 @@ test("B rejects replacement checkout content and snapshots the original pinned b
       assert(!fs.existsSync(rejected),type);
     }finally{restore();}
   }
+  git("config","remote.origin.url",remote);
+  git("config","remote.origin.promisor","true");
+  const missing=objects[2][1],loose=path.join(root,".git","objects",missing.slice(0,2),missing.slice(2));
+  fs.unlinkSync(loose);
+  assert.throws(()=>resolvePiCodegraph(root,rejected),/pi-codegraph object integrity check failed for blob/);
+  assert(!fs.existsSync(rejected));
+  assert(!fs.existsSync(loose));
+  assert(!fs.existsSync(path.join(root,".git","objects","pack")) ||
+    fs.readdirSync(path.join(root,".git","objects","pack")).length===0,"did not retrieve the missing object");
 });
 
 test("ABC rejects a legacy preparation command before setup",async()=>{
@@ -506,12 +519,15 @@ test("delegated archives child evidence and persists the measured arm",async t=>
   const env={...process.env,PI_CODING_AGENT_DIR:agent};
   const arm={r:1,arm:"A",cwd,folder,sessions,env,cgDir:path.join(cwd,".codegraph")};
   const readJSON=file=>JSON.parse(fs.readFileSync(file,"utf8"));
-  const inherited={node_extra_ca_certs:"fixture-ca.pem",NODE_OPTIONS:"fixture-hook"};
+  const proxy={NODE_USE_ENV_PROXY:"1",HTTP_PROXY:"http://proxy.test:8080",HTTPS_PROXY:"http://proxy.test:8443",NO_PROXY:"localhost"};
+  const inherited={node_extra_ca_certs:"fixture-ca.pem",NODE_OPTIONS:"fixture-hook",...proxy};
+  for(const name of Object.keys(proxy))delete env[name];
   delete env.NODE_EXTRA_CA_CERTS;
   delete env.NODE_OPTIONS;
   delete env.node_extra_ca_certs;
   await runMeasuredArm(arm,{profile:"delegated",manifest,modules,verifier,retained:new Set(),inherited},async ({env:piEnv})=>{
     assert.equal(piEnv.NODE_EXTRA_CA_CERTS,"fixture-ca.pem");
+    for(const [name,value] of Object.entries(proxy))assert.equal(piEnv[name],value,name);
     assert.equal(piEnv.NODE_OPTIONS,undefined);
     assert.equal(env.NODE_EXTRA_CA_CERTS,undefined);
     const child=path.join(agent,"gentle-agents");
