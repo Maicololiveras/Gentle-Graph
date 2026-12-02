@@ -90,9 +90,11 @@ function checkIndex(cgDir,arm){
 
 export async function runABC(argv){
   if(argv.includes("--help")){
-    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
+    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset CODEGRAPH_PREPARE_ARGV: ABC uses the pinned CLI initializer. NODE_EXTRA_CA_CERTS is passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
     return;
   }
+  if(process.env.CODEGRAPH_PREPARE_ARGV!==undefined)
+    throw Error("Unset CODEGRAPH_PREPARE_ARGV; ABC initializes CodeGraph from GENTLE_ABC_CODEGRAPH_PREFIX.");
   const cleanupCheck=argv.includes("--cleanup-check");
   const only=cleanupCheck || argv.includes("--preflight-only");
   const {profile,args:profiledArgs,taskFile,verifier}=profileArgs(argv);
@@ -105,7 +107,6 @@ export async function runABC(argv){
   const ts=read(path.join(modules,"typescript/package.json")).version;
   if(ts!=="5.9.3")throw Error("Expected TypeScript 5.9.3 in "+modules);
   const {pkg,bin,cli,pi}=resolvePiRuntime(process.env.GENTLE_ABC_PI_PACKAGE || path.join(modules,"@earendil-works/pi-coding-agent"));
-  const piCodegraph=resolvePiCodegraph(process.env.GENTLE_ABC_PI_CODEGRAPH);
   const codegraph=resolveCodegraphCli(process.env.GENTLE_ABC_CODEGRAPH_PREFIX);
   let parent=process.env.GENTLE_ABC_OUTPUT_DIR;
   if(!parent){
@@ -118,6 +119,7 @@ export async function runABC(argv){
   const out=fs.mkdtempSync(path.join(parent,new Date().toISOString().replace(/[:.]/g,"-")+"-"));
   console.log("ABC evidence:",out);
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),"gentle-abc-"));
+  const piCodegraph=path.join(temp,"pi-codegraph");
   const worktrees=[];
   function checkout(root,dest,sha){
     git(root,"worktree","add","--detach","--quiet",dest,sha);
@@ -127,12 +129,13 @@ export async function runABC(argv){
   }
   const manifest={out,profile,graphSHA,shellSHA,harnessSHA:git(graphRepo,"rev-parse","HEAD").trim(),model,thinking,
     os:os.version()+" "+os.release()+" "+os.arch(),node:process.version,pi,piPackage:pkg,piBin:bin,piRuntime:cli,modules,typescript:ts,
-    piCodegraph:{...piCodegraphPin,path:piCodegraph},codegraph:codegraphVersion,binary:codegraph.binary,orders,arms:names,rows:[]};
+    piCodegraph:{...piCodegraphPin},codegraph:codegraphVersion,binary:codegraph.binary,orders,arms:names,rows:[]};
   const environments=[];
   const retained=new Set();
   const homes=[];
   let job;
   try{
+    manifest.piCodegraph.path=resolvePiCodegraph(process.env.GENTLE_ABC_PI_CODEGRAPH,piCodegraph);
     job=await openWindowsJob();
     const engine=path.join(temp,"engine");
     checkout(graphRepo,engine,graphSHA);
@@ -241,11 +244,13 @@ export async function runABC(argv){
   }
 }
 
-export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retained},runSession){
+export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retained,inherited=process.env},runSession){
   const {cwd,env,folder,arm}=e;
+  const caKey=Object.keys(inherited).find(key=>key.toUpperCase()==="NODE_EXTRA_CA_CERTS");
+  const ca=caKey && inherited[caKey];
   console.log("Round",e.r,names[arm]);
   const start=Date.now(),begin=performance.now();
-  const exit=await runSession(e);
+  const exit=await runSession(ca?{...e,env:{...env,NODE_EXTRA_CA_CERTS:ca}}:e);
   const elapsedMs=performance.now()-begin;
   retained.add(cwd);
   save(path.join(folder,"agent-timing.json"),{start,elapsedMs,agentExit:exit,cwd});

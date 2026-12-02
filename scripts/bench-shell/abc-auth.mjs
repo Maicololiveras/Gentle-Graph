@@ -53,8 +53,8 @@ export async function runJobChild(args,cwd,env,log,message,probe,job,timeoutMs=p
       });
       exited.catch(()=>{});
       const timer = timeoutMs ? setTimeout(() => {
-        fs.writeSync(fd,"\nBenchmark child exceeded "+timeoutMs+" ms\n");
         child.kill();
+        try{fs.writeSync(fd,"\nBenchmark child exceeded "+timeoutMs+" ms\n");}catch{/* Best-effort timeout evidence. */}
       }, timeoutMs) : undefined;
       try {
         if(job){await job.attach(child.pid);attached=true;}

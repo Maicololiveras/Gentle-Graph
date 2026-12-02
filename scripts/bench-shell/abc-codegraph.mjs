@@ -22,25 +22,37 @@ export function platformEnvironment(inherited=process.env){
 
 function pinnedGit(root,inherited=process.env){
   const env={...platformEnvironment(inherited),GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null",
-    GIT_CEILING_DIRECTORIES:path.dirname(root)};
-  return (...args)=>run("git",["-C",root,"-c","core.fsmonitor=false","-c","core.ignoreStat=false","-c","core.autocrlf=input",...args],{env});
+    GIT_CEILING_DIRECTORIES:path.dirname(root),GIT_NO_REPLACE_OBJECTS:"1"};
+  return (args,encoding="utf8")=>execFileSync("git",["-C",root,"-c","core.fsmonitor=false","-c","core.ignoreStat=false","-c","core.autocrlf=input",...args],
+    {env,encoding,windowsHide:true});
 }
 
 export function assertVisibleTrackedFiles(root,inherited=process.env){
-  if(pinnedGit(root,inherited)("ls-files","-v","-z").split("\0").some(entry=>/^[a-zS] /.test(entry)))
+  if(pinnedGit(root,inherited)(["ls-files","-v","-z"]).split("\0").some(entry=>/^[a-zS] /.test(entry)))
     throw Error("pi-codegraph checkout has tracked files hidden by Git index flags: "+root);
 }
 
-export function resolvePiCodegraph(checkout){
+export function resolvePiCodegraph(checkout,snapshot){
   if(!checkout)throw Error("Set GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout.");
   const root=fs.realpathSync(checkout);
   const git=pinnedGit(root);
-  const mismatch=!samePath(root,git("rev-parse","--show-toplevel"))?"not the checkout root":
-    git("rev-parse","HEAD")!==piCodegraphPin.sha?"HEAD mismatch":
-    git("status","--porcelain=v1","--untracked-files=all","--ignored")?"modified or extra files":
-    metadata(root).version!==piCodegraphPin.version?"package version mismatch":null;
-  if(mismatch)throw Error("Expected a clean pi-codegraph "+piCodegraphPin.version+" checkout at "+piCodegraphPin.sha+": "+root+" ("+mismatch+")");
+  const invalid=reason=>Error(`Expected a clean pi-codegraph ${piCodegraphPin.version} checkout at ${piCodegraphPin.sha}: ${root} (${reason})`);
+  if(!samePath(root,git(["rev-parse","--show-toplevel"]).trim()))throw invalid("not the checkout root");
+  if(git(["rev-parse","HEAD"]).trim()!==piCodegraphPin.sha)throw invalid("HEAD mismatch");
+  // Status may invoke a configured clean filter.
+  if(git(["config","--null","--name-only","--list"]).split("\0").some(key=>key.startsWith("filter.")))throw invalid("configured Git filters");
+  if(git(["status","--porcelain=v1","--untracked-files=all","--ignored"]))throw invalid("modified or extra files");
   assertVisibleTrackedFiles(root);
+  // Read the pinned tree and raw blobs, not the checkout nor an attribute-filtered archive.
+  fs.mkdirSync(snapshot);
+  for(const entry of git(["ls-tree","-rz",piCodegraphPin.sha]).split("\0").filter(Boolean)){
+    const match=/^100(644|755) blob ([a-f0-9]+)\t(.+)$/s.exec(entry);
+    if(!match)throw Error(`Unsupported pi-codegraph tree entry: ${entry}`);
+    const [,mode,oid,name]=match,file=path.join(snapshot,name);
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    fs.writeFileSync(file,git(["cat-file","blob",oid],"buffer"),{flag:"wx",mode:parseInt(mode,8)});
+  }
+  if(metadata(snapshot).version!==piCodegraphPin.version)throw invalid("package version mismatch");
   return root;
 }
 
@@ -117,12 +129,20 @@ export async function observeDaemon(cwd,home,{timeout=120_000,interval=100,isAli
   }
 }
 
-export async function waitForDaemonExit(cwd,home,witness,{timeout=5000,interval=100,isAlive=isProcessAlive}={}){
+export async function waitForDaemonExit(cwd,home,witness,{timeout=5000,interval=100,isAlive=isProcessAlive,retired=new Set()}={}){
   const {root,registry,lock}=daemonPaths(cwd,home);
-  const pids=new Set();
+  const pids=new Set(),identities=new Set();
+  const track=record=>{
+    if(validIdentity(record)){
+      const identity=JSON.stringify([record.pid,record.version,record.startedAt,record.socketPath]);
+      if(retired.has(identity))return;
+      identities.add(identity);
+    }
+    pids.add(record.pid);
+  };
   if(witness){
     if(!matchesRoot(witness,root) || !validIdentity(witness))throw Error("Invalid CodeGraph daemon witness for "+root);
-    pids.add(witness.pid);
+    track(witness);
   }
   const deadline=performance.now()+timeout;
   for(;;){
@@ -130,9 +150,10 @@ export async function waitForDaemonExit(cwd,home,witness,{timeout=5000,interval=
     for(const [record,file] of [[matchesRoot(registered,root)?registered:undefined,registry],[locked,lock]]){
       if(record===undefined)continue;
       if(!validPid(record?.pid))throw Error("No valid CodeGraph PID in "+file);
-      pids.add(record.pid);
+      track(record);
     }
     const livePids=[...pids].filter(isAlive);
+    if(!livePids.length)for(const identity of identities)retired.add(identity);
     if(!livePids.length || performance.now()>=deadline)return {gone:!livePids.length,pids:[...pids],livePids};
     await delay(interval);
   }
@@ -142,7 +163,7 @@ export async function waitForDaemonExit(cwd,home,witness,{timeout=5000,interval=
 // Never send a signal to a recorded PID: evidence outside the job may be stale.
 export function codegraphReleaseGuard({cwd,home,folder}){
   const root=fs.realpathSync(cwd),file=path.join(folder,"codegraph-daemon.json");
-  const evidence={root,observed:null,checks:[]};
+  const evidence={root,observed:null,checks:[]},retired=new Set();
   return async (phase,run,{expectWitness=false}={})=>{
     let result, runError;
     try{result=await run();}catch(error){runError=error;}
@@ -154,7 +175,7 @@ export function codegraphReleaseGuard({cwd,home,folder}){
       const observation=readOptional(path.join(folder,daemonObservationFile));
       if(observation?.record)evidence.observed=observation.record;
       if(observation?.error)check.observationError=observation.error;
-      Object.assign(check,await waitForDaemonExit(root,home,evidence.observed));
+      Object.assign(check,await waitForDaemonExit(root,home,evidence.observed,{retired}));
       if(!check.gone)throw Error("CodeGraph daemon still live for "+root+": "+check.livePids.join(", "));
       if(expectWitness && !evidence.observed)throw Error(check.observationError??"Missing live CodeGraph daemon witness for "+root);
     }catch(error){

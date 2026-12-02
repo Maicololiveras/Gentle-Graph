@@ -59,6 +59,8 @@ Use Windows, Node 24, Git, TypeScript 5.9.3 and Pi 1.6.0. The host and engine cl
 
 Point `GENTLE_ABC_PI_CODEGRAPH` to a clean checkout of the exact arm B commit above, and `GENTLE_ABC_CODEGRAPH_PREFIX` to a disposable local npm prefix containing `@colbymchenry/codegraph@1.6.4`. Install the CLI there with `npm install --prefix <prefix> @colbymchenry/codegraph@1.6.4`, not globally. The launcher puts its `node_modules/.bin` first on B's PATH, verifies the resolved shim and version, and prepares a local index only in B before opening Pi. Each arm gets a fresh subprocess environment with its own temp directory; `GENTLE_PI_AGENT_HOME`, `PI_CODING_AGENT_DIR`, and `GENTLE_SHELL_HOME` all point to its temporary agent directory. The launcher does not load ambient MCP or Node startup settings. B disables CodeGraph updates and telemetry, and uses an isolated npm cache.
 
+B loads a disposable snapshot of the pinned Git tree, not files from the source checkout. Unset `CODEGRAPH_PREPARE_ARGV` for ABC: the pinned CLI now initializes B's index, while the generic comparator still accepts that option. Set `NODE_EXTRA_CA_CERTS` if measured Pi sessions require a custom CA; ABC forwards it only to those sessions.
+
 ```powershell
 node scripts/bench-gentle-shell.mjs --abc "C:\repos\gentle-shell"
 ```
