@@ -88,7 +88,7 @@ export function gitPathsSync(root:string,args:string[],_grep=false,input?:string
   return gitTextSync(root,args,input,timeout)?.split("\0").filter(Boolean)??null;
 }
 
-// Consistent diagnostic for gitFailure on localized hosts.
+// Keep diagnostics consistent and prevent read-only status from rewriting the index.
 function gitEnv(){return {...process.env,LC_ALL:"C",GIT_OPTIONAL_LOCKS:"0"};}
 
 type GitResult={status:"ok"|"not_git"|"git_error";paths:string[];error?:GitScopeError};
@@ -155,55 +155,68 @@ export function gitInventory(root:string):Inventory|null {
 
 export function gitWorkspaceInventory(root: string): Inventory | null {
   const layout = rootLayout(root);
-  // Let status preload tracked metadata in parallel. The inventory already
-  // contains untracked names, so status only needs staged and unstaged edits.
-  if (process.platform === "linux" && layout && (fs.statSync(path.join(layout.dir,"index"),{throwIfNoEntry:false})?.size ?? 0) > 1_000_000) {
-    const inventory = gitInventory(root);
-    if (!inventory) return null;
-    const dirty = gitDirtyFilesSync(root, inventory.untracked);
-    if (dirty === null) return null;
-    return { ...inventory, dirty: [...new Set(dirty)] };
+  if (!layout) return gitInventory(root);
+  const indexPath=path.join(layout.dir,"index");
+  const statIndex=()=>{
+    try {return fs.statSync(indexPath,{bigint:true,throwIfNoEntry:false});}
+    catch {return undefined;}
+  };
+  const before=statIndex();
+  const largeLinux=process.platform==="linux" && before && before.size>1_000_000n;
+  const nativeIndexStillCurrent=()=>{
+    const after=statIndex();
+    return !!before && !!after && before.dev===after.dev && before.ino===after.ino &&
+      before.size===after.size && before.ctimeNs===after.ctimeNs && before.mtimeNs===after.mtimeNs;
+  };
+  function fallback():Inventory|null {
+    const inventory=gitInventory(root);
+    if(!largeLinux || !inventory)return inventory;
+    const dirty=gitDirtyFilesSync(root,inventory.untracked);
+    return dirty===null?null:{...inventory,dirty:[...new Set(dirty)]};
   }
-  const before = layout && process.platform === "linux" ? fs.statSync(path.join(layout.dir,"index"),{bigint:true,throwIfNoEntry:false}) : undefined;
   const indexSecond=before ? Number(before.mtimeNs/1000000000n) : Infinity;
   let timestampTies=0;
   const offsets: number[] = [];
   let bytes: Buffer | undefined;
-  const tracked = readTrackedIndexPaths(root, layout, process.platform === "linux" ? (_file, index, offset) => {
+  // Let Git handle the tracked-file refresh on large indexes. Small Linux
+  // worktrees retain their exact, bounded racy-folder proof.
+  const tracked = readTrackedIndexPaths(root, layout, process.platform === "linux" && !largeLinux ? (_file, index, offset) => {
     bytes = index;
     offsets.push(offset);
     if(index.readUInt32BE(offset+8)>=indexSecond)timestampTies++;
   } : undefined);
-  if (!tracked) return gitInventory(root);
+  if (!tracked) return fallback();
   // For broad timestamp ties, native Git checks the worktree in parallel.
   // Reserve exact per-folder lstat checks for a small racy subset.
-  const unchecked = timestampTies>0 && timestampTies<tracked.length/2 && layout && bytes && before && verifiedRacyFolders(root, layout, tracked, offsets, bytes);
-  if (unchecked && layout) {
+  const unchecked = timestampTies>0 && timestampTies<tracked.length/2 && bytes && before && verifiedRacyFolders(root, layout, tracked, offsets, bytes);
+  if (unchecked) {
     const remaining = unchecked.length ? gitPathsSync(root, ["diff-files","--name-only","--no-renames","-z","--",...unchecked]) : [];
 
     const untracked = gitPathsSync(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."]);
     const staged = gitPathsSync(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "--", "."]);
-    const after = fs.statSync(path.join(layout.dir,"index"),{bigint:true,throwIfNoEntry:false});
-    if (untracked && staged && remaining && before.ctimeNs === after?.ctimeNs && before.ino === after.ino) {
+    if (!nativeIndexStillCurrent()) return fallback();
+    if (untracked && staged && remaining) {
       return {files: untracked.length ? tracked.concat(untracked) : tracked, untracked, dirty: [...new Set([...staged,...remaining,...untracked])].filter(isIndexableFile)};
     }
   }
-  return inventoryFromStatus(root,tracked);
+  const inventory=inventoryFromStatus(root,tracked);
+  // Do not combine status rows with paths decoded from a replaced index.
+  return inventory && !nativeIndexStillCurrent()?fallback():inventory;
 }
 function inventoryFromStatus(root:string,tracked:string[]):Inventory|null{
-  // In large clean checkouts Git can collapse untracked directories. Only
-  // enumerate their contents when status actually reports such a directory.
-  let rows = gitPathsSync(root, ["status","--porcelain=v1","-z","--no-renames","--untracked-files=normal","--","."]);
-  if(rows?.some(row=>row.startsWith("?? ") && row.endsWith("/")))
-    rows=gitPathsSync(root, ["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."]);
+  // The native decoder proved this is a worktree root. Omit the pathspec
+  // so normal status can use Git's untracked cache; expand only collapsed rows.
+  const status=(untracked:"normal"|"all")=>gitPathsSync(root,["status","--porcelain=v1","-z","--no-renames",`--untracked-files=${untracked}`]);
+  let rows=status("normal");
+  if (rows?.some(row=>row.startsWith("?? ") && row.endsWith("/"))) rows=status("all");
   if (rows === null) return null;
-  const dirty: string[] = [], untracked: string[] = [];
+  const dirty=new Set<string>(), untracked:string[]=[];
   for (const row of rows) {
-    const file = row.slice(3);
+    const file=row.slice(3);
     if (row.startsWith("?? ")) untracked.push(file);
-    if (isIndexableFile(file)) dirty.push(file);
+    if (isIndexableFile(file)) dirty.add(file);
   }
-  return {files: untracked.length ? untracked.concat(tracked) : tracked, untracked, dirty};
+  return {files: untracked.length ? untracked.concat(tracked) : tracked, untracked, dirty:[...dirty]};
 }
 
 export function gitListIndexableFilesSync(root:string){
