@@ -104,6 +104,15 @@ export async function requireGitPaths(root:string,args:string[],input?:string,ti
   if(result.status==="git_error")throw result.error;
   return result.status==="ok"?result.paths:null;
 }
+function profileGitOperation(args:string[]){
+  const command=args[0];
+  if(command==="grep")return "grep:"+(args.includes("--cached")?"cached":args.includes("--untracked")?"untracked":"tracked");
+  if(command==="ls-files")return "ls-files:"+(args.includes("--cached")?"inventory":args.includes("--others")?"untracked":"tracked");
+  if(command==="diff" && args.includes("--cached"))return "diff:staged";
+  if(command==="status")return "status:"+(args.find(arg=>arg.startsWith("--porcelain="))?.slice(12)??"default");
+  return command;
+}
+
 async function executeGitPaths(root:string,args:string[],input?:string,timeout=4000):Promise<string[]|null>{
   const started=process.env.GENTLE_GRAPH_PROFILE==="1"?performance.now():undefined;
   try {
@@ -113,7 +122,7 @@ async function executeGitPaths(root:string,args:string[],input?:string,timeout=4
   } catch(error){
     return gitFailure(root,args,error)===null?null:[];
   } finally {
-    if(started!==undefined)console.error(JSON.stringify({graphProfile:"git",command:args[0],ms:performance.now()-started}));
+    if(started!==undefined)console.error(JSON.stringify({graphProfile:"git",command:args[0],operation:profileGitOperation(args),ms:performance.now()-started}));
   }
 }
 
@@ -301,7 +310,10 @@ async function metadata(files:string[]):Promise<string>{
   return hash.digest("hex");
 }
 
-async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],untracked:string[],staged:string[],changedOnDisk:string[]):Promise<[GitSnapshot,Inventory]|undefined>{
+export type ScopeProfile = (phase:string,startedAt:number,detail?:string)=>void;
+
+async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],untracked:string[],staged:string[],changedOnDisk:string[],profile?:ScopeProfile):Promise<[GitSnapshot,Inventory]|undefined>{
+  const started=profile?performance.now():0;
   const markers=controlFiles(root,layout);
   const head=fs.readFileSync(markers[0],"utf8").trimEnd();
   let oid=head;
@@ -316,8 +328,10 @@ async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],u
     const inventory={files:[...files,...untracked],untracked};
     const state:GitSnapshot={root,key,dirty:changed.filter(isIndexableFile),inventory,greps:new SessionCache(),results:new SessionCache(),checkedAt:Date.now(),markers,stamp};
     layouts.set(root,layout);
+    profile?.("snapshot",started);
     return [state,inventory];
   }
+  profile?.("snapshot",started,"unresolved-head");
 }
 
 export function coldTrackedPaths(root:string,layout=rootLayout(root)){
@@ -326,17 +340,55 @@ export function coldTrackedPaths(root:string,layout=rootLayout(root)){
   return readTrackedIndexPaths(root,layout);
 }
 
-export async function prepareColdScope(root:string, inspectTerm?:string, impact=false):Promise<[GitSnapshot|null,Inventory|null]>{
+async function prepareWindowsGuideScope(root:string,layout:GitLayout,tracked:string[],profile?:ScopeProfile):Promise<[GitSnapshot|null,Inventory|null]>{
+  const planStart=profile?performance.now():0;
+  // The fast proof does not interpret ignores. An unfamiliar entry, even
+  // node_modules, delegates to Git; do not spawn a staged diff before it.
+  const clean=tracked.length<=5000 && await onlyTrackedEntries(root,tracked);
+  profile?.("inventory-proof",planStart,clean?"tracked-only":"use-git");
+  const metadataStart=profile?performance.now():0;
+  const worktree=clean?await trackedGuideChanges(root,layout,isIndexableFile):undefined;
+  if(clean)profile?.("tracked-metadata",metadataStart,worktree?"valid":"unavailable");
+  if(worktree){
+    profile?.("plan",planStart,"guide-metadata");
+    const staged=await requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."]);
+    if(staged){
+      const prepared=await snapshotFromChanges(root,layout,worktree.files,[],staged,worktree.changed,profile);
+      if(prepared)return prepared;
+    }
+  }else{
+    profile?.("plan",planStart,"guide-status");
+    const rows=await requireGitPaths(root,["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."]);
+    if(rows){
+      const untracked:string[]=[], modified:string[]=[];
+      for(const row of rows)(row.startsWith("?? ")?untracked:modified).push(row.slice(3));
+      const prepared=await snapshotFromChanges(root,layout,tracked,untracked,[],modified,profile);
+      if(prepared)return prepared;
+    }
+  }
+  // Neither plan could build a snapshot (for example, an unresolved HEAD).
+  // Recover through the generic Git path, not the symbol-query prefetch.
+  profile?.("plan",planStart,"guide-generic-fallback");
+  return Promise.all([gitSnapshot(root,undefined,profile),gitSessionInventory(root,null)]);
+}
+
+export async function prepareColdScope(root:string, inspectTerm?:string, impact=false,profile?:ScopeProfile):Promise<[GitSnapshot|null,Inventory|null]>{
+  const layoutStart=profile?performance.now():0;
   const layout=rootLayout(root);
   if(layout)layouts.set(root,layout);
+  profile?.("layout",layoutStart,layout?"native":"unavailable");
   // Only a persisted graph needs a worktree-wide delta. Git's index supplies
   // tracked names for import resolution; enumerate just untracked paths in
   // parallel with the worktree search (including untracked callers and tests).
   if(inspectTerm && layout){
+    const indexStart=profile?performance.now():0;
     const tracked=coldTrackedPaths(root,layout);
+    profile?.("index",indexStart,tracked?"native-query":"unavailable");
     if(tracked){
+      const planStart=profile?performance.now():0;
       const name=inspectTerm.split("#").at(-1) ?? inspectTerm;
       const projected=impact && /^[a-z][a-zA-Z0-9_]*$/.test(name) && fs.existsSync(path.join(root,"tsconfig.json"));
+      profile?.("plan",planStart,projected?"projected-search":"worktree-search");
       // Git can search tracked working-tree bytes directly without its
       // untracked directory traversal. Include untracked source when present.
       const searchFiles=async(trackedOnly:boolean)=>{
@@ -351,7 +403,7 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
       ]);
       const search=untracked?.some(isIndexableFile)?await searchFiles(false):trackedSearch;
       if(untracked && search){
-        const state=await snapshotFromChanges(root,layout,tracked,untracked,[],search.hits);
+        const state=await snapshotFromChanges(root,layout,tracked,untracked,[],search.hits,profile);
         if(state){
           const [snapshot]=state;
           snapshot.dirty=[];
@@ -366,7 +418,9 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
   // Git for Windows scans tracked and untracked entries in one status pass.
   // Avoid a second filesystem walk in Node and sequential fallbacks on NTFS.
   if(layout && process.platform==="win32"){
+    const indexStart=profile?performance.now():0;
     const tracked=readTrackedIndexPaths(root,layout);
+    profile?.("index",indexStart,tracked?"native-inventory":"unavailable");
     if(tracked){
       const inventorySnapshot = async ():Promise<[GitSnapshot,Inventory]|undefined> => {
         // diff-files preloads tracked stats using Git's parallel index reader.
@@ -377,31 +431,9 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
           requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."])
         ]);
         if(!changed || !untracked || !staged)return;
-        return snapshotFromChanges(root,layout,tracked,untracked,staged,changed);
+        return snapshotFromChanges(root,layout,tracked,untracked,staged,changed,profile);
       };
-      if(!inspectTerm && !impact){
-        if(tracked.length<=5000){
-          // Staged changes compare the index with HEAD. They need no directory
-          // listing, so start that Git process while checking untracked names.
-          const [worktree,staged]=await Promise.all([
-            onlyTrackedEntries(root,tracked).then(clean=>clean?trackedGuideChanges(root,layout,isIndexableFile):undefined),
-            requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."])
-          ]);
-          if(worktree && staged){
-            const prepared=await snapshotFromChanges(root,layout,worktree.files,[],staged,worktree.changed);
-            if(prepared)return prepared;
-          }
-        }
-        // One Git process owns status semantics (including attributes, staged
-        // changes and ignored files). Avoid competing with it for NTFS reads.
-        const rows=await requireGitPaths(root,["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."]);
-        if(rows){
-          const untracked:string[]=[], modified:string[]=[];
-          for(const row of rows)(row.startsWith("?? ")?untracked:modified).push(row.slice(3));
-          const prepared=await snapshotFromChanges(root,layout,tracked,untracked,[],modified);
-          if(prepared)return prepared;
-        }
-      }
+      if(!inspectTerm && !impact)return prepareWindowsGuideScope(root,layout,tracked,profile);
       // A single unqualified lowercase-initial name is the first literal of
       // inspect. Overlap its read-only search with status on large worktrees.
       // Dirty snapshots use the normal search after status has settled.
@@ -413,8 +445,9 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
         ? grepImpactProjection(root,inspectTerm!,true).catch(()=>null) : undefined;
       // status reports staged, unstaged and untracked changes together. With
       // grep already scanning, avoid three competing Git processes on NTFS.
+      profile?.("plan",indexStart,"windows-query-fallback");
       const [state, hits, projection] = await Promise.all([
-        inventorySnapshot().then(result=>result?.[0] ?? gitSnapshot(root)),
+        inventorySnapshot().then(result=>result?.[0] ?? gitSnapshot(root,undefined,profile)),
         combined ? combined.then(result=>result?.hits) : simple ? cleanLiteralHits(root,inspectTerm!,tracked).catch(()=>null) : null,
         combined ? combined.then(result=>result?.projection) : projectImports ? requireGitPaths(root, projectionArgs, projectionPattern).catch(() => null) : null
       ]);
@@ -433,8 +466,13 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
   if(layout && process.platform!=="win32"){
     // All three operations are read-only and independent. The index validation
     // establishes clean tracked bytes. Git supplies staged and untracked changes.
+    const indexStart=profile?performance.now():0;
+    profile?.("plan",indexStart,"posix-inventory");
     const [verified,untracked,staged]=await Promise.all([
-      verifiedCleanIndex(root,layout),
+      verifiedCleanIndex(root,layout).then(result=>{
+        profile?.("index",indexStart,result?"verified":"unavailable");
+        return result;
+      }),
       requireGitPaths(root,["ls-files","--others","--exclude-standard","-z","--","."]),
       requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."])
     ]);
@@ -442,14 +480,15 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
       const {files,suspects}=verified;
       const changedOnDisk=suspects.length ? await requireGitPaths(root,["diff-files","--name-only","--no-renames","-z","--",...suspects.map(f=>":(literal)"+f)]) : [];
       if(changedOnDisk===null)return [null,null];
-      const prepared=await snapshotFromChanges(root,layout,files,untracked,staged,changedOnDisk);
+      const prepared=await snapshotFromChanges(root,layout,files,untracked,staged,changedOnDisk,profile);
       if(prepared)return prepared;
     }
   }
-  return Promise.all([gitSnapshot(root),gitSessionInventory(root,null)]);
+  if(profile)profile("plan",performance.now(),"generic-git");
+  return Promise.all([gitSnapshot(root,undefined,profile),gitSessionInventory(root,null)]);
 }
 
-export async function gitSnapshot(projectRoot:string,query?:string):Promise<GitSnapshot|null>{
+export async function gitSnapshot(projectRoot:string,query?:string,profile?:ScopeProfile):Promise<GitSnapshot|null>{
   const root=path.resolve(projectRoot);
   const old=snapshots.get(root);
   // The TTL bounds discovery of previously clean or new paths. A modified
@@ -460,6 +499,7 @@ export async function gitSnapshot(projectRoot:string,query?:string):Promise<GitS
     layouts.get(root)??requireGitPaths(root,layoutArgs).then(r=>rememberLayout(root,r?.join("")??null))
   ]);
   if(!rows || !layout)return null;
+  const started=profile?performance.now():0;
   const markers=controlFiles(root,layout);
   const hash=createHash("sha256"), dirty:string[]=[],untracked:string[]=[];
   for(const row of rows){
@@ -475,6 +515,7 @@ export async function gitSnapshot(projectRoot:string,query?:string):Promise<GitS
   }
   const stamp=await metadata(markers);
   const key=hash.update(stamp).digest("hex");
+  profile?.("snapshot",started,"generic-git");
   if(old?.key===key){
     old.checkedAt=Date.now();
     return old;

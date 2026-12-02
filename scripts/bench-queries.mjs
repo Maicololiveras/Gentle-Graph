@@ -24,6 +24,7 @@ for(const [kind,limit] of [["guide",350],["inspect",800],["impact",1000]]) {
     const query={kind,root,term:kind==="guide"?intent:"loadToolOverlays"};
     let cold;
     for(const [phase,budget] of [["cold",limit],["repeat",50]]){
+      if(process.env.GENTLE_GRAPH_PROFILE==="1")console.error(JSON.stringify({graphProfile:"benchmark",kind,phase,budget}));
       const start=performance.now();
       const result=await sessionQuery(query);
       const ms=performance.now()-start;
