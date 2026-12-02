@@ -195,10 +195,10 @@ test("ABC gives only B the pinned package and scopes all agent homes and package
       const inherited={Path:"ambient-path",SystemRoot:"windows-root",HOME:"ambient-home",GENTLE_SHELL_HOME:"ambient-shell",
         npm_config_prefix:"ambient-prefix",NODE_OPTIONS:"ambient-node-options",NODE_PATH:"ambient-modules",NODE_V8_COVERAGE:"ambient-coverage",
         GENTLE_PI_AGENTS_CHILD:"1",GENTLE_ABC_CONTROL_ROLE:"worker",GENTLE_ABC_KEEP_HOST_IPC:"1",CODEGRAPH_DIR:"ambient-db",
-        GIT_DIR:"ambient-repo",TEMP:"ambient-temp",TMP:"ambient-tmp"};
+        GIT_DIR:"ambient-repo",TEMP:"ambient-temp",TMP:"ambient-tmp",NODE_EXTRA_CA_CERTS:"fixture-ca.pem"};
       const env=armEnvironment({cwd,home,agent,profile,arm,folder:root,binDir,cleanupCheck:true,inherited});
       for(const name of ["NODE_OPTIONS","NODE_PATH","NODE_V8_COVERAGE","GENTLE_PI_AGENTS_CHILD","GENTLE_ABC_CONTROL_ROLE",
-        "GENTLE_ABC_KEEP_HOST_IPC","CODEGRAPH_DIR","GIT_DIR"])assert.equal(env[name],undefined,name);
+        "GENTLE_ABC_KEEP_HOST_IPC","CODEGRAPH_DIR","GIT_DIR","NODE_EXTRA_CA_CERTS"])assert.equal(env[name],undefined,name);
       assert.equal(env.SystemRoot,"windows-root");
       assert.equal(env.TEMP,path.join(home,"tmp"));
       assert.equal(env.TMP,env.TEMP);
@@ -230,6 +230,63 @@ test("pinned competitor rejects Git index flags that hide content from checkout 
     assert.throws(()=>assertVisibleTrackedFiles(root),/tracked files hidden by Git index flags/);
     git("update-index","--no-"+flag,file);
   }
+});
+
+test("B rejects replacement checkout content and snapshots the original pinned blobs",async t=>{
+  const {execFileSync}=await import("node:child_process");
+  const {resolvePiCodegraph,piCodegraphPin,platformEnvironment}=await import("../scripts/bench-shell/abc-codegraph.mjs");
+  const temp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),"abc-package-pin-")));
+  const root=path.join(temp,"repo"),snapshot=path.join(temp,"snapshot"),file=path.join(root,"extension.ts");
+  const saved=piCodegraphPin.sha;
+  t.after(()=>{piCodegraphPin.sha=saved;fs.rmSync(temp,{recursive:true,force:true});});
+  const env={...platformEnvironment(),GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null",GIT_CEILING_DIRECTORIES:temp};
+  execFileSync("git",["init","-q","--template=",root],{env});
+  const git=(...args)=>execFileSync("git",["-C",root,"-c","core.autocrlf=input",
+    "-c","user.name=Test","-c","user.email=test@example.invalid",...args],{env,encoding:"utf8"}).trim();
+  fs.writeFileSync(path.join(root,"package.json"),JSON.stringify({version:piCodegraphPin.version}));
+  const pinned=Buffer.from("// pinned source\n");
+  fs.writeFileSync(file,pinned);
+  git("add",".");
+  piCodegraphPin.sha=git("commit-tree",git("write-tree"),"-m","original");
+  git("update-ref","HEAD",piCodegraphPin.sha);
+  fs.writeFileSync(file,"// replacement source\n");
+  git("add","extension.ts");
+  git("replace",piCodegraphPin.sha,git("commit-tree",git("write-tree"),"-m","replacement"));
+  assert.equal(git("status","--porcelain"),"");
+  assert.throws(()=>resolvePiCodegraph(root,snapshot),/modified or extra files/);
+  assert(!fs.existsSync(snapshot));
+  fs.writeFileSync(file,pinned);
+  git("add","extension.ts");
+  assert.equal(resolvePiCodegraph(root,snapshot),root);
+  fs.writeFileSync(file,"// post-validation edit\n");
+  assert.deepEqual(fs.readFileSync(path.join(snapshot,"extension.ts")),pinned);
+});
+
+test("ABC rejects a legacy preparation command before setup",async()=>{
+  const {spawnSync}=await import("node:child_process");
+  const p=spawnSync(process.execPath,["scripts/bench-gentle-shell.mjs","--abc","--cleanup-check"],{
+    encoding:"utf8",env:{SystemRoot:process.env.SystemRoot,CODEGRAPH_PREPARE_ARGV:'["custom-init"]',
+      GENTLE_ABC_PI_CODEGRAPH:"fixture-checkout",GENTLE_ABC_CODEGRAPH_PREFIX:"fixture-prefix"}
+  });
+  assert.equal(p.status,1);
+  assert.equal(p.stdout,"");
+  assert.match(p.stderr,/Error: Unset CODEGRAPH_PREPARE_ARGV; ABC initializes CodeGraph from GENTLE_ABC_CODEGRAPH_PREFIX\./);
+});
+
+test("timed-out child is terminated and its job released even when writing the timeout log fails",async t=>{
+  const {runJobChild}=await import("../scripts/bench-shell/abc-auth.mjs");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"abc-timeout-")),log=path.join(root,"probe.log");
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const write=fs.writeSync,jobEvents=[];
+  let writes=0;
+  t.mock.method(fs,"writeSync",(...args)=>{
+    if(typeof args[1]==="string" && args[1].includes("Benchmark child exceeded")){writes++;throw Error("fixture ENOSPC");}
+    return write(...args);
+  });
+  const job={attach:()=>jobEvents.push("attach"),release:()=>jobEvents.push("release")};
+  assert.equal(await runJobChild(["-e","setTimeout(()=>process.exit(0),1000)"],root,{},log,"start",true,job,150),1);
+  assert.deepEqual(jobEvents,["attach","release"]);
+  assert.equal(writes,1);
 });
 
 test("delegated child loadout requires native callable CodeGraph only in B",async()=>{
@@ -317,6 +374,23 @@ test("daemon evidence binds the live registry record to B and checks both witnes
   assert.equal(evidence.root,root);
   assert.equal(evidence.checks[0].gone,false);
   assert.equal(evidence.checks[0].runError,"Error: fixture Pi failure");
+
+  const observation=path.join(temp,"codegraph-daemon-observed.json");
+  write(lockFile,witness);write(registryFile,witness);write(observation,{record:witness});
+  t.mock.method(process,"kill",(pid,signal)=>{
+    assert.equal(signal,0);
+    if(!live.has(pid))throw Object.assign(Error("fixture exited"),{code:"ESRCH"});
+    return true;
+  });
+  const released=codegraphReleaseGuard({cwd:root,home,folder:temp});
+  assert.equal(await released("preflight",async()=>0,{expectWitness:true}),0);
+  live.add(witness.pid); // Unrelated process reuses the released PID.
+  assert.equal(await released("role",async()=>0),0);
+  const report=JSON.parse(fs.readFileSync(path.join(temp,"codegraph-daemon.json"),"utf8"));
+  assert.deepEqual(report.observed,witness);
+  assert.deepEqual(report.checks.map(({gone,pids})=>[gone,pids]),[[true,[100]],[true,[]]]);
+  write(registryFile,{...witness,startedAt:2});
+  await assert.rejects(released("measured",async()=>0),/daemon still live.*100/);
 });
 
 test("profile contracts keep default assets identical and select a separate multilayer acceptance suite",async()=>{
@@ -368,7 +442,14 @@ test("delegated archives child evidence and persists the measured arm",async t=>
   const env={...process.env,PI_CODING_AGENT_DIR:agent};
   const arm={r:1,arm:"A",cwd,folder,sessions,env,cgDir:path.join(cwd,".codegraph")};
   const readJSON=file=>JSON.parse(fs.readFileSync(file,"utf8"));
-  await runMeasuredArm(arm,{profile:"delegated",manifest,modules,verifier,retained:new Set()},async ()=>{
+  const inherited={node_extra_ca_certs:"fixture-ca.pem",NODE_OPTIONS:"fixture-hook"};
+  delete env.NODE_EXTRA_CA_CERTS;
+  delete env.NODE_OPTIONS;
+  delete env.node_extra_ca_certs;
+  await runMeasuredArm(arm,{profile:"delegated",manifest,modules,verifier,retained:new Set(),inherited},async ({env:piEnv})=>{
+    assert.equal(piEnv.NODE_EXTRA_CA_CERTS,"fixture-ca.pem");
+    assert.equal(piEnv.NODE_OPTIONS,undefined);
+    assert.equal(env.NODE_EXTRA_CA_CERTS,undefined);
     const child=path.join(agent,"gentle-agents");
     for(const dir of ["tasks","sessions"]) fs.mkdirSync(path.join(child,dir),{recursive:true});
     fs.writeFileSync(path.join(child,"tasks","worker.json"),JSON.stringify({role:"worker"}));
