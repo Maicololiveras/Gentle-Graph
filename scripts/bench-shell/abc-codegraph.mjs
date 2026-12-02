@@ -39,6 +39,34 @@ export function assertVisibleTrackedFiles(root,inherited=process.env){
     throw Error("pi-codegraph checkout has tracked files hidden by Git index flags: "+root);
 }
 
+function verifiedObject(git,type,oid){
+  const error=`pi-codegraph object integrity check failed for ${type} ${oid}`;
+  let bytes;
+  try{bytes=git(["cat-file",type,oid],"buffer");}
+  catch(cause){throw Error(error,{cause});}
+  const actual=createHash("sha1").update(`${type} ${bytes.length}\0`).update(bytes).digest("hex");
+  if(actual!==oid)throw Error(error);
+  return bytes;
+}
+
+// Decode the same tree bytes that were hashed. Follow directory edges, not commit history.
+function* pinnedFiles(git,oid,dir=""){
+  const tree=verifiedObject(git,"tree",oid);
+  for(let start=0;start<tree.length;){
+    const end=tree.indexOf(0,start),next=end+21;
+    if(end<0 || next>tree.length)throw Error("Malformed pi-codegraph tree "+oid);
+    const header=tree.subarray(start,end),entry=header.toString("utf8");
+    const match=/^(40000|100644|100755) ([^/\\:]+)$/s.exec(entry);
+    if(!match || !Buffer.from(entry).equals(header) || [".",".."].includes(match[2]))
+      throw Error("Unsupported pi-codegraph tree entry in "+oid);
+    const [,mode,name]=match;
+    const child=tree.toString("hex",end+1,next),file=path.join(dir,name);
+    if(mode==="40000")yield* pinnedFiles(git,child,file);
+    else yield {file,mode:parseInt(mode.slice(3),8),blob:verifiedObject(git,"blob",child)};
+    start=next;
+  }
+}
+
 export function resolvePiCodegraph(checkout,snapshot){
   if(!checkout)throw Error("Set GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout.");
   const root=canonicalPath(checkout);
@@ -48,23 +76,17 @@ export function resolvePiCodegraph(checkout,snapshot){
   if(git(["rev-parse","HEAD"]).trim()!==piCodegraphPin.sha)throw invalid("HEAD mismatch");
   // Status may invoke a configured clean filter.
   if(git(["config","--null","--name-only","--list"]).split("\0").some(key=>key.startsWith("filter.")))throw invalid("configured Git filters");
+  const commit=verifiedObject(git,"commit",piCodegraphPin.sha);
+  const tree=/^tree ([a-f0-9]{40})\n/.exec(commit.toString("ascii",0,46))?.[1];
+  if(!tree)throw invalid("missing pinned tree");
+  const files=[...pinnedFiles(git,tree)];
   if(git(["status","--porcelain=v1","--untracked-files=all","--ignored"]))throw invalid("modified or extra files");
   assertVisibleTrackedFiles(root);
-  // Unlike ordinary cat-file reads, full fsck checks the commit, tree and object contents.
-  try{git(["fsck","--strict","--no-reflogs","--no-dangling",piCodegraphPin.sha]);}
-  catch(cause){throw Error("pi-codegraph object integrity check failed at "+root,{cause});}
-  // Read the pinned tree and raw blobs, not the checkout nor an attribute-filtered archive.
   fs.mkdirSync(snapshot);
-  for(const entry of git(["ls-tree","-rz",piCodegraphPin.sha]).split("\0").filter(Boolean)){
-    const match=/^100(644|755) blob ([a-f0-9]+)\t(.+)$/s.exec(entry);
-    if(!match)throw Error(`Unsupported pi-codegraph tree entry: ${entry}`);
-    const [,mode,oid,name]=match,file=path.join(snapshot,name);
-    const blob=git(["cat-file","blob",oid],"buffer");
-    // Verify the exact bytes about to be written, not just the earlier fsck read.
-    const actual=createHash("sha1").update(`blob ${blob.length}\0`).update(blob).digest("hex");
-    if(actual!==oid)throw Error("pi-codegraph object integrity check failed for "+name);
-    fs.mkdirSync(path.dirname(file),{recursive:true});
-    fs.writeFileSync(file,blob,{flag:"wx",mode:parseInt(mode,8)});
+  for(const {file,mode,blob} of files){
+    const dest=path.join(snapshot,file);
+    fs.mkdirSync(path.dirname(dest),{recursive:true});
+    fs.writeFileSync(dest,blob,{flag:"wx",mode});
   }
   if(metadata(snapshot).version!==piCodegraphPin.version)throw invalid("package version mismatch");
   return root;

@@ -264,14 +264,29 @@ test("B rejects replacement checkout content and snapshots the original pinned b
 
   const {deflateSync}=await import("node:zlib");
   fs.writeFileSync(file,pinned);
-  const oid=git("rev-parse",":extension.ts");
-  const altered=Buffer.from("// altered object\n");
-  const loose=path.join(root,".git","objects",oid.slice(0,2),oid.slice(2));
-  fs.chmodSync(loose,0o600);
-  fs.writeFileSync(loose,deflateSync(Buffer.concat([Buffer.from(`blob ${altered.length}\0`),altered])));
+  const corrupt=(type,oid)=>{
+    const loose=path.join(root,".git","objects",oid.slice(0,2),oid.slice(2));
+    const previous=fs.readFileSync(loose), header=Buffer.from(`${type} 0\0`);
+    fs.chmodSync(loose,0o600);
+    fs.writeFileSync(loose,deflateSync(header));
+    return ()=>fs.writeFileSync(loose,previous);
+  };
+  const unrelated=path.join(temp,"unrelated.txt");
+  fs.writeFileSync(unrelated,"unreachable object\n");
+  corrupt("blob",git("hash-object","-w",unrelated));
+  const valid=path.join(temp,"valid-with-unrelated-corruption");
+  assert.equal(resolvePiCodegraph(root,valid),fs.realpathSync.native(root));
+  assert.deepEqual(fs.readFileSync(path.join(valid,"extension.ts")),pinned);
+
   const rejected=path.join(temp,"rejected-snapshot");
-  assert.throws(()=>resolvePiCodegraph(root,rejected),/pi-codegraph object integrity check failed/);
-  assert(!fs.existsSync(rejected));
+  const objects=[["commit",piCodegraphPin.sha],["tree",git("write-tree")],["blob",git("rev-parse",":extension.ts")]];
+  for(const [type,oid] of objects){
+    const restore=corrupt(type,oid);
+    try{
+      assert.throws(()=>resolvePiCodegraph(root,rejected),/pi-codegraph object integrity check failed/,type);
+      assert(!fs.existsSync(rejected),type);
+    }finally{restore();}
+  }
 });
 
 test("ABC rejects a legacy preparation command before setup",async()=>{
