@@ -196,10 +196,10 @@ test("ABC gives only B the pinned package and scopes all agent homes and package
         npm_config_prefix:"ambient-prefix",NODE_OPTIONS:"ambient-node-options",NODE_PATH:"ambient-modules",NODE_V8_COVERAGE:"ambient-coverage",
         GENTLE_PI_AGENTS_CHILD:"1",GENTLE_ABC_CONTROL_ROLE:"worker",GENTLE_ABC_KEEP_HOST_IPC:"1",CODEGRAPH_DIR:"ambient-db",
         GIT_DIR:"ambient-repo",TEMP:"ambient-temp",TMP:"ambient-tmp",NODE_EXTRA_CA_CERTS:"fixture-ca.pem",
-        NODE_USE_ENV_PROXY:"1",HTTP_PROXY:"fixture-http",HTTPS_PROXY:"fixture-https",NO_PROXY:"fixture-exclusion"};
+        NODE_USE_SYSTEM_CA:"1",NODE_USE_ENV_PROXY:"1",HTTP_PROXY:"fixture-http",HTTPS_PROXY:"fixture-https",NO_PROXY:"fixture-exclusion"};
       const env=armEnvironment({cwd,home,agent,profile,arm,folder:root,binDir,cleanupCheck:true,inherited});
       for(const name of ["NODE_OPTIONS","NODE_PATH","NODE_V8_COVERAGE","GENTLE_PI_AGENTS_CHILD","GENTLE_ABC_CONTROL_ROLE",
-        "GENTLE_ABC_KEEP_HOST_IPC","CODEGRAPH_DIR","GIT_DIR","NODE_EXTRA_CA_CERTS","NODE_USE_ENV_PROXY","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"])
+        "GENTLE_ABC_KEEP_HOST_IPC","CODEGRAPH_DIR","GIT_DIR","NODE_EXTRA_CA_CERTS","NODE_USE_SYSTEM_CA","NODE_USE_ENV_PROXY","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"])
         assert.equal(env[name],undefined,name);
       assert.equal(env.SystemRoot,"windows-root");
       assert.equal(env.GENTLE_PI_ORCHESTRATOR_MODE,profile==="delegated"?"full-delegation":undefined);
@@ -260,7 +260,14 @@ test("B rejects replacement checkout content and snapshots the original pinned b
   assert(!fs.existsSync(snapshot));
   fs.writeFileSync(file,pinned);
   git("add","extension.ts");
+  const hook=path.join(root,".git","hooks","post-index-change"),marker=path.join(root,".git","abc-hook-marker");
+  fs.mkdirSync(path.dirname(hook),{recursive:true});
+  fs.writeFileSync(hook,"#!/bin/sh\n: > .git/abc-hook-marker\n",{mode:0o755});
+  fs.utimesSync(file,new Date(2000,0,1),new Date(2000,0,1));
+  const index=path.join(root,".git","index"),before=fs.readFileSync(index);
   assert.equal(resolvePiCodegraph(root,snapshot),fs.realpathSync.native(root));
+  assert.equal(fs.existsSync(marker),false);
+  assert.deepEqual(fs.readFileSync(index),before);
   fs.writeFileSync(file,"// post-validation edit\n");
   assert.deepEqual(fs.readFileSync(path.join(snapshot,"extension.ts")),pinned);
 
@@ -371,12 +378,20 @@ test("CodeGraph preflight prepares a nonempty local index through the pinned Nod
   const expected=[process.execPath,entry,"init","--yes","--local-only"];
   await assert.rejects(async()=>prepareCodegraphIndex({entry},root,async()=>1),/CodeGraph initialization failed/);
   await assert.rejects(async()=>prepareCodegraphIndex({entry},root,async()=>0),/nonempty CodeGraph index/);
-  await prepareCodegraphIndex({entry},root,async argv=>{
+  const setupArgv=await prepareCodegraphIndex({entry},root,async argv=>{
     assert.deepEqual(argv,expected);
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir,"codegraph.db"),"fixture");
     return 0;
   });
+  assert.deepEqual(setupArgv,expected);
+  const {savePreflight}=await import("../scripts/bench-shell/abc.mjs");
+  for(const arm of ["A","B","C"]){
+    const evidence={arm,packages:[root],cleanTypecheck:0};
+    savePreflight(root,evidence,arm==="B"?setupArgv:undefined);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,"preflight.json"),"utf8")),
+      {...evidence,setupArgv:arm==="B"?expected:null});
+  }
 });
 
 test("a Windows short-path alias and the long root identify the same daemon",async t=>{
@@ -520,13 +535,16 @@ test("delegated archives child evidence and persists the measured arm",async t=>
   const arm={r:1,arm:"A",cwd,folder,sessions,env,cgDir:path.join(cwd,".codegraph")};
   const readJSON=file=>JSON.parse(fs.readFileSync(file,"utf8"));
   const proxy={NODE_USE_ENV_PROXY:"1",HTTP_PROXY:"http://proxy.test:8080",HTTPS_PROXY:"http://proxy.test:8443",NO_PROXY:"localhost"};
-  const inherited={node_extra_ca_certs:"fixture-ca.pem",NODE_OPTIONS:"fixture-hook",...proxy};
+  const inherited={node_extra_ca_certs:"fixture-ca.pem",node_use_system_ca:"1",NODE_OPTIONS:"fixture-hook",...proxy};
   for(const name of Object.keys(proxy))delete env[name];
   delete env.NODE_EXTRA_CA_CERTS;
+  delete env.NODE_USE_SYSTEM_CA;
   delete env.NODE_OPTIONS;
   delete env.node_extra_ca_certs;
   await runMeasuredArm(arm,{profile:"delegated",manifest,modules,verifier,retained:new Set(),inherited},async ({env:piEnv})=>{
     assert.equal(piEnv.NODE_EXTRA_CA_CERTS,"fixture-ca.pem");
+    assert.equal(piEnv.NODE_USE_SYSTEM_CA,"1");
+    assert.equal(env.NODE_USE_SYSTEM_CA,undefined);
     for(const [name,value] of Object.entries(proxy))assert.equal(piEnv[name],value,name);
     assert.equal(piEnv.NODE_OPTIONS,undefined);
     assert.equal(env.NODE_EXTRA_CA_CERTS,undefined);

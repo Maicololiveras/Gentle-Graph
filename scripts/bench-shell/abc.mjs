@@ -25,6 +25,9 @@ const orders = ["ABC","BCA","CAB"];
 const names = {A:"gs-base", B:"gs-codegraph", C:"gs-gentle-graph"};
 const read = file => JSON.parse(fs.readFileSync(file,"utf8").replace(/^\uFEFF/,""));
 const save = (file,value) => fs.writeFileSync(file,JSON.stringify(value,null,2));
+export function savePreflight(folder,evidence,setupArgv=null){
+  save(path.join(folder,"preflight.json"),{...evidence,setupArgv});
+}
 const git = (root,...args) => execFileSync("git",["-C",root,...args],{windowsHide:true,encoding:"utf8",maxBuffer:64*1024*1024});
 const run = (bin,args,options={}) => execFileSync(bin,args,{windowsHide:true,encoding:"utf8",...options}).trim();
 const ps = (script,env=process.env) => run("powershell.exe",["-NoProfile","-NonInteractive","-Command",script],{env});
@@ -94,7 +97,7 @@ function checkIndex(cgDir,arm){
 
 export async function runABC(argv){
   if(argv.includes("--help")){
-    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset GENTLE_ABC_MCP_CONFIG and CODEGRAPH_PREPARE_ARGV: ABC uses the pinned native pi-codegraph package and CLI initializer. NODE_EXTRA_CA_CERTS and Node environment proxy settings are passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
+    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset GENTLE_ABC_MCP_CONFIG and CODEGRAPH_PREPARE_ARGV: ABC uses the pinned native pi-codegraph package and CLI initializer. NODE_EXTRA_CA_CERTS, NODE_USE_SYSTEM_CA and Node environment proxy settings are passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
     return;
   }
   if(process.env.CODEGRAPH_PREPARE_ARGV!==undefined)
@@ -192,8 +195,9 @@ export async function runABC(argv){
       const setup=performance.now();
       checkIndex(cgDir,arm);
       const runInArm=arm==="B"?codegraphReleaseGuard({cwd,home,folder}):(_phase,run)=>run();
+      let setupArgv=null;
       if(arm==="B"){
-        await prepareCodegraphIndex(codegraph,cwd,argv=>runInArm("index",()=>runJobChild(
+        setupArgv=await prepareCodegraphIndex(codegraph,cwd,argv=>runInArm("index",()=>runJobChild(
           [path.join(here,"abc-prepare.mjs"),...argv],cwd,env,path.join(folder,"prepare.log"),"start",false,job,600_000)));
         if(capturePatch(cwd).length)throw Error("CodeGraph preparation changed the benchmark patch at "+cwd);
       }
@@ -208,8 +212,8 @@ export async function runABC(argv){
         fs.rmSync(path.join(cwd,".gentle-graph"),{recursive:true,force:true});
       }
       checkIndex(cgDir,arm);
-      save(path.join(folder,"preflight.json"),{sha:shellSHA,typescript:ts,cleanTypecheck:clean,arm,round:r+1,
-        indexAfterPreflight:fs.existsSync(cgDir),packages:settings.packages,codegraphCli:verifiedCodegraph});
+      savePreflight(folder,{sha:shellSHA,typescript:ts,cleanTypecheck:clean,arm,round:r+1,
+        indexAfterPreflight:fs.existsSync(cgDir),packages:settings.packages,codegraphCli:verifiedCodegraph},setupArgv);
       environments.push({r:r+1,arm,cwd,folder,env,args,sessions,cgDir,runInArm,initialized:fs.existsSync(cgDir),setupMs:performance.now()-setup});
     }
     manifest.preflight="passed";
@@ -252,7 +256,7 @@ export async function runABC(argv){
 
 export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retained,inherited=process.env},runSession){
   const {cwd,env,folder,arm}=e;
-  const transportKeys=["NODE_EXTRA_CA_CERTS","NODE_USE_ENV_PROXY","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"];
+  const transportKeys=["NODE_EXTRA_CA_CERTS","NODE_USE_SYSTEM_CA","NODE_USE_ENV_PROXY","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"];
   const transport=Object.fromEntries(Object.entries(inherited).map(([name,value])=>[name.toUpperCase(),value])
     .filter(([name])=>transportKeys.includes(name)));
   console.log("Round",e.r,names[arm]);

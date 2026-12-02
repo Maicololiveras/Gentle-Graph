@@ -30,8 +30,9 @@ export function platformEnvironment(inherited=process.env){
 function pinnedGit(root,inherited=process.env){
   const env={...platformEnvironment(inherited),GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null",
     GIT_CEILING_DIRECTORIES:path.dirname(root),GIT_NO_REPLACE_OBJECTS:"1",
-    GIT_NO_LAZY_FETCH:"1",GIT_ALLOW_PROTOCOL:"",GIT_TERMINAL_PROMPT:"0"};
-  return (args,encoding="utf8")=>execFileSync("git",["-C",root,"-c","core.fsmonitor=false","-c","core.ignoreStat=false","-c","core.autocrlf=input",...args],
+    GIT_NO_LAZY_FETCH:"1",GIT_ALLOW_PROTOCOL:"",GIT_TERMINAL_PROMPT:"0",GIT_OPTIONAL_LOCKS:"0"};
+  return (args,encoding="utf8")=>execFileSync("git",["-C",root,"-c","core.hooksPath=/dev/null",
+    "-c","core.fsmonitor=false","-c","core.ignoreStat=false","-c","core.autocrlf=input",...args],
     {env,encoding,windowsHide:true});
 }
 
@@ -108,10 +109,12 @@ export function resolveCodegraphCli(prefix){
 }
 
 export async function prepareCodegraphIndex({entry},cwd,runInJob){
-  const exit=await runInJob([process.execPath,entry,"init","--yes","--local-only"]);
+  const argv=[process.execPath,entry,"init","--yes","--local-only"];
+  const exit=await runInJob(argv);
   if(exit!==0)throw Error("CodeGraph initialization failed at "+cwd+" (exit "+exit+")");
   const db=fs.statSync(path.join(cwd,".codegraph","codegraph.db"),{throwIfNoEntry:false});
   if(!db?.isFile() || !db.size)throw Error("Expected a nonempty CodeGraph index at "+cwd);
+  return argv;
 }
 
 export function verifyCodegraphPath({binary},cwd,env){
