@@ -94,11 +94,13 @@ function checkIndex(cgDir,arm){
 
 export async function runABC(argv){
   if(argv.includes("--help")){
-    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset CODEGRAPH_PREPARE_ARGV: ABC uses the pinned CLI initializer. NODE_EXTRA_CA_CERTS is passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
+    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset GENTLE_ABC_MCP_CONFIG and CODEGRAPH_PREPARE_ARGV: ABC uses the pinned native pi-codegraph package and CLI initializer. NODE_EXTRA_CA_CERTS is passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
     return;
   }
   if(process.env.CODEGRAPH_PREPARE_ARGV!==undefined)
     throw Error("Unset CODEGRAPH_PREPARE_ARGV; ABC initializes CodeGraph from GENTLE_ABC_CODEGRAPH_PREFIX.");
+  if(process.env.GENTLE_ABC_MCP_CONFIG!==undefined)
+    throw Error("Unset GENTLE_ABC_MCP_CONFIG; ABC loads the pinned native pi-codegraph package in arm B.");
   const cleanupCheck=argv.includes("--cleanup-check");
   const only=cleanupCheck || argv.includes("--preflight-only");
   const {profile,args:profiledArgs,taskFile,verifier}=profileArgs(argv);

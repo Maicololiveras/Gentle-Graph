@@ -50,14 +50,21 @@ export function resolvePiCodegraph(checkout,snapshot){
   if(git(["config","--null","--name-only","--list"]).split("\0").some(key=>key.startsWith("filter.")))throw invalid("configured Git filters");
   if(git(["status","--porcelain=v1","--untracked-files=all","--ignored"]))throw invalid("modified or extra files");
   assertVisibleTrackedFiles(root);
+  // Unlike ordinary cat-file reads, full fsck checks the commit, tree and object contents.
+  try{git(["fsck","--strict","--no-reflogs","--no-dangling",piCodegraphPin.sha]);}
+  catch(cause){throw Error("pi-codegraph object integrity check failed at "+root,{cause});}
   // Read the pinned tree and raw blobs, not the checkout nor an attribute-filtered archive.
   fs.mkdirSync(snapshot);
   for(const entry of git(["ls-tree","-rz",piCodegraphPin.sha]).split("\0").filter(Boolean)){
     const match=/^100(644|755) blob ([a-f0-9]+)\t(.+)$/s.exec(entry);
     if(!match)throw Error(`Unsupported pi-codegraph tree entry: ${entry}`);
     const [,mode,oid,name]=match,file=path.join(snapshot,name);
+    const blob=git(["cat-file","blob",oid],"buffer");
+    // Verify the exact bytes about to be written, not just the earlier fsck read.
+    const actual=createHash("sha1").update(`blob ${blob.length}\0`).update(blob).digest("hex");
+    if(actual!==oid)throw Error("pi-codegraph object integrity check failed for "+name);
     fs.mkdirSync(path.dirname(file),{recursive:true});
-    fs.writeFileSync(file,git(["cat-file","blob",oid],"buffer"),{flag:"wx",mode:parseInt(mode,8)});
+    fs.writeFileSync(file,blob,{flag:"wx",mode:parseInt(mode,8)});
   }
   if(metadata(snapshot).version!==piCodegraphPin.version)throw invalid("package version mismatch");
   return root;

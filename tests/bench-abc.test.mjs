@@ -261,6 +261,17 @@ test("B rejects replacement checkout content and snapshots the original pinned b
   assert.equal(resolvePiCodegraph(root,snapshot),fs.realpathSync.native(root));
   fs.writeFileSync(file,"// post-validation edit\n");
   assert.deepEqual(fs.readFileSync(path.join(snapshot,"extension.ts")),pinned);
+
+  const {deflateSync}=await import("node:zlib");
+  fs.writeFileSync(file,pinned);
+  const oid=git("rev-parse",":extension.ts");
+  const altered=Buffer.from("// altered object\n");
+  const loose=path.join(root,".git","objects",oid.slice(0,2),oid.slice(2));
+  fs.chmodSync(loose,0o600);
+  fs.writeFileSync(loose,deflateSync(Buffer.concat([Buffer.from(`blob ${altered.length}\0`),altered])));
+  const rejected=path.join(temp,"rejected-snapshot");
+  assert.throws(()=>resolvePiCodegraph(root,rejected),/pi-codegraph object integrity check failed/);
+  assert(!fs.existsSync(rejected));
 });
 
 test("ABC rejects a legacy preparation command before setup",async()=>{
@@ -272,6 +283,17 @@ test("ABC rejects a legacy preparation command before setup",async()=>{
   assert.equal(p.status,1);
   assert.equal(p.stdout,"");
   assert.match(p.stderr,/Error: Unset CODEGRAPH_PREPARE_ARGV; ABC initializes CodeGraph from GENTLE_ABC_CODEGRAPH_PREFIX\./);
+});
+
+test("ABC rejects a legacy MCP configuration before setup",async()=>{
+  const {spawnSync}=await import("node:child_process");
+  const p=spawnSync(process.execPath,["scripts/bench-gentle-shell.mjs","--abc","--cleanup-check"],{
+    encoding:"utf8",env:{SystemRoot:process.env.SystemRoot,GENTLE_ABC_MCP_CONFIG:"fixture-mcp.json",
+      GENTLE_ABC_PI_CODEGRAPH:"fixture-checkout",GENTLE_ABC_CODEGRAPH_PREFIX:"fixture-prefix"}
+  });
+  assert.equal(p.status,1);
+  assert.equal(p.stdout,"");
+  assert.match(p.stderr,/Error: Unset GENTLE_ABC_MCP_CONFIG; ABC loads the pinned native pi-codegraph package in arm B\./);
 });
 
 test("timed-out child is terminated and its job released even when writing the timeout log fails",async t=>{
