@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import fs from "node:fs";
 import {pathToFileURL} from "node:url";
+import {isCodeGraph,isNativeCodeGraph,waitForLoadout} from "../abc-loadout.mjs";
+
+export function checkChildCodegraph({active,callable},arm){
+  if(arm==="B")assert.ok(callable.some(isNativeCodeGraph),"B must expose native callable codegraph");
+  assert.ok(![...active,...callable].some(n=>isCodeGraph(n) && (arm!=="B" || !isNativeCodeGraph(n))),
+    "Unexpected CodeGraph tool in delegated arm "+arm);
+}
 
 // Exercise the actual Pi session and installed tools using a local assistant
 // fixture. No prompt, provider stream or remote model request is needed.
@@ -14,7 +21,12 @@ export async function installControlProbe(dist){
   AgentSession.prototype.bindExtensions=async function(bindings){
     await bound.call(this,bindings);
     if(process.env.GENTLE_PI_AGENTS_CHILD==="1"){
-      if(process.env.GENTLE_ABC_ARM==="C") await check(this);
+      const arm=process.env.GENTLE_ABC_ARM,role=process.env.GENTLE_ABC_CONTROL_ROLE;
+      const tools=await waitForLoadout(()=>({active:this.getCallableToolNames()}),arm);
+      const loadout={active:this.getActiveToolNames(),callable:tools.active};
+      checkChildCodegraph(loadout,arm);
+      if(arm==="C")await check(this);
+      fs.writeFileSync(path.join(process.env.GENTLE_ABC_EVIDENCE,"control-"+role+"-tools.json"),JSON.stringify(loadout,null,2));
       return;
     }
     setImmediate(()=>dispatch(this).then(outcome.resolve,outcome.reject));

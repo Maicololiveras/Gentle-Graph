@@ -5,11 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {execFileSync, spawnSync} from "node:child_process";
-import {deviceSession, runPi, runJobChild} from "./abc-auth.mjs";
+import {deviceSession, runJobChild, runPi} from "./abc-auth.mjs";
 import {sessionMetrics} from "./session-metrics.mjs";
 import {capturePatch, cleanWorktrees} from "./abc-worktree.mjs";
 import {openWindowsJob} from "./abc-job.mjs";
-import {defaultRoute,checkTools,isCodeGraph as isCG} from "./abc-loadout.mjs";
+import {defaultRoute,checkTools,isNativeCodeGraph as isCG} from "./abc-loadout.mjs";
+import {codegraphReleaseGuard,codegraphVersion,piCodegraphPin,platformEnvironment,prepareCodegraphIndex,resolvePiCodegraph,resolveCodegraphCli,verifyCodegraphPath} from "./abc-codegraph.mjs";
 import {collectTelemetry} from "./abc-telemetry.mjs";
 import {reportABC} from "./abc-report.mjs";
 
@@ -60,9 +61,36 @@ export function resolvePiRuntime(packagePath){
   return {pkg,bin,cli,pi};
 }
 
+export function armSettings({cwd,engine,piCodegraph,profile,arm}){
+  return {packages:[cwd,...(arm==="B"?[piCodegraph]:arm==="C" && profile==="delegated"?[engine]:[])]};
+}
+
+export function armEnvironment({cwd,home,agent,profile,arm,folder,binDir,cleanupCheck,inherited=process.env}){
+  const env=platformEnvironment(inherited);
+  const tmp=path.join(home,"tmp");
+  Object.assign(env,{HOME:home,USERPROFILE:home,HOMEDRIVE:path.parse(home).root.slice(0,2),HOMEPATH:home.slice(2),TEMP:tmp,TMP:tmp,
+    GIT_CEILING_DIRECTORIES:path.dirname(cwd),APPDATA:path.join(home,"Roaming"),LOCALAPPDATA:path.join(home,"Local"),
+    PI_CODING_AGENT_DIR:agent,GENTLE_PI_AGENT_HOME:agent,
+    GENTLE_SHELL_HOME:agent,GENTLE_PI_CONFIG_HOME:path.join(home,".pi","gentle-ai"),
+    XDG_CONFIG_HOME:path.join(home,"config"),XDG_DATA_HOME:path.join(home,"data"),XDG_CACHE_HOME:path.join(home,"cache"),
+    NPM_CONFIG_PREFIX:path.join(home,"npm"),NPM_CONFIG_CACHE:path.join(home,"npm-cache"),NPM_CONFIG_OFFLINE:"true",
+    NPM_CONFIG_USERCONFIG:path.join(home,"npm-user.conf"),NPM_CONFIG_GLOBALCONFIG:path.join(home,"npm-global.conf"),
+    GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:thinking,GENTLE_ABC_PROFILE:profile,GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder,
+    GENTLE_GRAPH_TELEMETRY:arm==="C"?"1":"0"});
+  if(arm==="B")Object.assign(env,{PATH:[binDir,env.PATH].filter(Boolean).join(path.delimiter),
+    CODEGRAPH_NO_UPDATE_CHECK:"1",CODEGRAPH_TELEMETRY:"0"});
+  // The pinned extension skips registry work when offline, including in paid B sessions.
+  if(cleanupCheck || arm==="B")env.PI_OFFLINE="1";
+  return env;
+}
+
+function checkIndex(cgDir,arm){
+  if(arm!=="B" && fs.existsSync(cgDir))throw Error("Unexpected CodeGraph index in arm "+arm+": "+cgDir);
+}
+
 export async function runABC(argv){
   if(argv.includes("--help")){
-    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules, Pi 1.6.0 (set GENTLE_ABC_PI_PACKAGE to an isolated pi-coding-agent package directory if needed), interactive Codex device authorization and a CodeGraph stdio entry in PI_CODING_AGENT_DIR/mcp.json or GENTLE_ABC_MCP_CONFIG.");
+    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
     return;
   }
   const cleanupCheck=argv.includes("--cleanup-check");
@@ -77,28 +105,15 @@ export async function runABC(argv){
   const ts=read(path.join(modules,"typescript/package.json")).version;
   if(ts!=="5.9.3")throw Error("Expected TypeScript 5.9.3 in "+modules);
   const {pkg,bin,cli,pi}=resolvePiRuntime(process.env.GENTLE_ABC_PI_PACKAGE || path.join(modules,"@earendil-works/pi-coding-agent"));
-  const originalHome=process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(),".pi","agent");
-  const configFile=process.env.GENTLE_ABC_MCP_CONFIG || path.join(originalHome,"mcp.json");
-  if(!fs.existsSync(configFile))throw Error("Missing CodeGraph MCP configuration: "+configFile+
-    ". Set GENTLE_ABC_MCP_CONFIG to a JSON file containing the working local mcpServers.codegraph entry.");
-  const spec=read(configFile).mcpServers?.codegraph;
-  if(!spec?.command || spec.url || spec.enabled===false || !Array.isArray(spec.args??[]))
-    throw Error("Expected mcpServers.codegraph with an installed stdio command in "+configFile);
-  if(Object.values(spec.env??{}).some(v=>typeof v!=="string" || !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(v)))
-    throw Error("Use environment-variable references in the CodeGraph config before saving benchmark evidence.");
-  for(const arg of spec.args??[]){
-    if(typeof arg!=="string")throw Error("CodeGraph args must be strings.");
-    const value=arg.replace(/^--[^=]+=/,"");
-    if(path.isAbsolute(value) && fs.statSync(value,{throwIfNoEntry:false})?.isDirectory())
-      throw Error("Replace fixed repository directories in CodeGraph args with {worktree}.");
+  const piCodegraph=resolvePiCodegraph(process.env.GENTLE_ABC_PI_CODEGRAPH);
+  const codegraph=resolveCodegraphCli(process.env.GENTLE_ABC_CODEGRAPH_PREFIX);
+  let parent=process.env.GENTLE_ABC_OUTPUT_DIR;
+  if(!parent){
+    const documents=ps("[Environment]::GetFolderPath('MyDocuments')");
+    if(!documents)throw Error("Windows Documents folder unavailable; set GENTLE_ABC_OUTPUT_DIR.");
+    parent=path.join(documents,"Gentle-Graph","benchmarks",`abc-${graphSHA.slice(0,7)}-${shellSHA.slice(0,7)}`);
   }
-  const binary=run("where.exe",["codegraph"]).split(/\r?\n/).find(p=>/\.(exe|cmd|bat)$/i.test(p));
-  if(!binary)throw Error("codegraph is missing from PATH.");
-  const cgVersion=ps("& $env:GENTLE_ABC_VERSION_BIN --version; exit $LASTEXITCODE",{...process.env,GENTLE_ABC_VERSION_BIN:binary});
-  if(!/\b1\.6\.4\b/.test(cgVersion))throw Error("Expected CodeGraph 1.6.4, got "+cgVersion);
-  const documents=ps("[Environment]::GetFolderPath('MyDocuments')");
-  if(!documents)throw Error("Windows Documents folder unavailable.");
-  const parent=path.join(documents,"Gentle-Graph","benchmarks",`abc-${graphSHA.slice(0,7)}-${shellSHA.slice(0,7)}`);
+  parent=path.resolve(parent);
   fs.mkdirSync(parent,{recursive:true});
   const out=fs.mkdtempSync(path.join(parent,new Date().toISOString().replace(/[:.]/g,"-")+"-"));
   console.log("ABC evidence:",out);
@@ -111,7 +126,8 @@ export async function runABC(argv){
     fs.symlinkSync(modules,path.join(dest,"node_modules"),"junction");
   }
   const manifest={out,profile,graphSHA,shellSHA,harnessSHA:git(graphRepo,"rev-parse","HEAD").trim(),model,thinking,
-    os:os.version()+" "+os.release()+" "+os.arch(),node:process.version,pi,piPackage:pkg,piBin:bin,piRuntime:cli,modules,typescript:ts,codegraph:cgVersion,binary,orders,arms:names,rows:[]};
+    os:os.version()+" "+os.release()+" "+os.arch(),node:process.version,pi,piPackage:pkg,piBin:bin,piRuntime:cli,modules,typescript:ts,
+    piCodegraph:{...piCodegraphPin,path:piCodegraph},codegraph:codegraphVersion,binary:codegraph.binary,orders,arms:names,rows:[]};
   const environments=[];
   const retained=new Set();
   const homes=[];
@@ -131,13 +147,11 @@ export async function runABC(argv){
       homes.push(home);
       fs.mkdirSync(agent,{recursive:true});
       checkout(repo,cwd,shellSHA);
-      save(path.join(agent,"settings.json"),{packages:[cwd]});
-      const env={...process.env,HOME:home,USERPROFILE:home,APPDATA:path.join(home,"Roaming"),LOCALAPPDATA:path.join(home,"Local"),
-        PI_CODING_AGENT_DIR:agent,GENTLE_PI_AGENT_HOME:agent,GENTLE_PI_CONFIG_HOME:path.join(home,".pi","gentle-ai"),
-        XDG_CONFIG_HOME:path.join(home,"config"),XDG_DATA_HOME:path.join(home,"data"),XDG_CACHE_HOME:path.join(home,"cache"),
-        GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:thinking,GENTLE_ABC_PROFILE:profile,GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder};
-      delete env.GENTLE_SHELL_CHILD_PACKAGE_INJECTION;
-      env.GENTLE_GRAPH_TELEMETRY=arm==="C"?"1":"0";
+      const settings=armSettings({cwd,engine,piCodegraph,profile,arm});
+      save(path.join(agent,"settings.json"),settings);
+      const env=armEnvironment({cwd,home,agent,profile,arm,folder,binDir:codegraph.binDir,cleanupCheck});
+      fs.mkdirSync(env.TEMP,{recursive:true});
+      const verifiedCodegraph=arm==="B"?verifyCodegraphPath(codegraph,cwd,env):undefined;
       if(profile==="delegated"){
         provisionProfile(env.GENTLE_PI_CONFIG_HOME,route);
         const roleDir=path.join(agent,"agents");
@@ -150,22 +164,14 @@ export async function runABC(argv){
           const overlays=path.join(env.GENTLE_PI_CONFIG_HOME,"agent-overlays.d");
           fs.mkdirSync(overlays,{recursive:true});
           save(path.join(overlays,"codegraph.json"),Object.fromEntries(["explore","worker","verify"].map(role=>[
-            "gentle-ai-"+role,{add:["mcp__codegraph"],remove:[]}
+            "gentle-ai-"+role,{add:["codegraph"],remove:[]}
           ])));
         }
         if(arm==="C"){
           const overlays=path.join(env.GENTLE_PI_CONFIG_HOME,"agent-overlays.d");
           fs.mkdirSync(overlays,{recursive:true});
           fs.copyFileSync(path.join(engine,".pi/gentle-ai/tools.json"),path.join(overlays,"gentle-graph.json"));
-          save(path.join(agent,"settings.json"),{packages:[cwd,engine]});
         }
-      }
-      if(arm==="B"){
-        const server={...spec,exposure:"direct",toolExposure:{"*":"direct"},cwd,
-          args:(spec.args??[]).map(s=>s.replaceAll("{worktree}",cwd))};
-        const config={mcpServers:{codegraph:server}};
-        save(path.join(agent,"mcp.json"),config);
-        save(path.join(folder,"mcp-config.json"),config);
       }
       if(fs.existsSync(path.join(cwd,".pi/mcp.json")))throw Error("Unexpected project MCP config at "+cwd);
       const args=["--model",model,"--thinking",thinking,"--session-dir",sessions,"-e",path.join(here,"abc-capture.mjs")];
@@ -175,35 +181,38 @@ export async function runABC(argv){
       if(capturePatch(cwd).length)throw Error("Expected an empty patch during preflight at "+cwd);
       const cgDir=path.join(cwd,".codegraph");
       const setup=performance.now();
-      if(arm==="B" && env.CODEGRAPH_PREPARE_ARGV){
-        const [cmd,...params]=JSON.parse(env.CODEGRAPH_PREPARE_ARGV);
-        const argv=[path.join(here,"abc-prepare.mjs"),cmd,...params.map(s=>s.replaceAll("{worktree}",cwd))];
-        const code=await runJobChild(argv,cwd,env,path.join(folder,"prepare.log"),"start",false,job);
-        if(code!==0)throw Error("CodeGraph preparation failed at "+folder);
+      checkIndex(cgDir,arm);
+      const runInArm=arm==="B"?codegraphReleaseGuard({cwd,home,folder}):(_phase,run)=>run();
+      if(arm==="B"){
+        await prepareCodegraphIndex(codegraph,cwd,argv=>runInArm("index",()=>runJobChild(
+          [path.join(here,"abc-prepare.mjs"),...argv],cwd,env,path.join(folder,"prepare.log"),"start",false,job,600_000)));
+        if(capturePatch(cwd).length)throw Error("CodeGraph preparation changed the benchmark patch at "+cwd);
       }
-      const status=await runPi(cli,[...args,"--mode","rpc","--no-session"],cwd,{...env,GENTLE_ABC_PROBE:"1"},
-        path.join(folder,"preflight.log"),await accessForPi(),true,job);
+      const status=await runInArm("preflight",async()=>runPi(cli,[...args,"--mode","rpc","--no-session"],cwd,
+        {...env,GENTLE_ABC_PROBE:"1"},path.join(folder,"preflight.log"),await accessForPi(),true,job,arm==="B"?240_000:undefined),{expectWitness:true});
       if(status!==0)throw Error("Pi preflight failed at "+folder);
       const state=read(path.join(folder,"preflight-tools.json"));
       if(!state.available || !checkTools(state,arm,[],route))throw Error("Invalid model, reasoning, host or graph loadout at "+folder);
       if(profile==="delegated" && r===0){
         const {checkRoles}=await import("./delegated/preflight.mjs");
-        await checkRoles({route,args,cwd,env,folder,engine,cli,access:{access:"offline-routing-probe",expires:Date.now()+3600000},job});
+        await checkRoles({route,args,cwd,env,folder,engine,cli,access:{access:"offline-routing-probe",expires:Date.now()+3600000},job,runInArm});
         fs.rmSync(path.join(cwd,".gentle-graph"),{recursive:true,force:true});
       }
+      checkIndex(cgDir,arm);
       save(path.join(folder,"preflight.json"),{sha:shellSHA,typescript:ts,cleanTypecheck:clean,arm,round:r+1,
-        indexAfterPreflight:fs.existsSync(cgDir),setupArgv:arm==="B" && env.CODEGRAPH_PREPARE_ARGV?JSON.parse(env.CODEGRAPH_PREPARE_ARGV):null});
-      environments.push({r:r+1,arm,cwd,folder,env,args,sessions,cgDir,initialized:fs.existsSync(cgDir),setupMs:performance.now()-setup});
+        indexAfterPreflight:fs.existsSync(cgDir),packages:settings.packages,codegraphCli:verifiedCodegraph});
+      environments.push({r:r+1,arm,cwd,folder,env,args,sessions,cgDir,runInArm,initialized:fs.existsSync(cgDir),setupMs:performance.now()-setup});
     }
     manifest.preflight="passed";
     manifest.probeOnlyCredentials=cleanupCheck;
     manifest.preflightCount=environments.length;
-    save(path.join(out,"summary.json"),manifest);
+    reportABC(manifest);
     if(only)return;
     for(const e of environments){
       const access=await accessForPi();
       await runMeasuredArm(e,{profile,manifest,modules,verifier,retained},({cwd,env,folder,args})=>
-        runPi(cli,[...args,"-p",task],cwd,{...env,GENTLE_ABC_PROBE:"0"},path.join(folder,"agent-output.txt"),access,false,job));
+        e.runInArm("measured",()=>runPi(cli,[...args,"-p",task],cwd,{...env,GENTLE_ABC_PROBE:"0"},
+          path.join(folder,"agent-output.txt"),access,false,job)));
     }
     if(manifest.rows.some(row=>!row.valid))process.exitCode=1;
   }catch(error){
@@ -257,10 +266,11 @@ export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retain
   }
   const activeFile=path.join(folder,"active-tools.json");
   const state=fs.existsSync(activeFile)?read(activeFile):null;
+  checkIndex(e.cgDir,arm);
   const initializedAfter=fs.existsSync(e.cgDir);
   const tests=verify(cwd,env,["--test",verifier],path.join(folder,"verification-tests.txt"));
   const typecheck=verify(cwd,env,[path.join(modules,"typescript/bin/tsc"),"--noEmit","-p","tsconfig.json"],path.join(folder,"verification-tsc.txt"));
-  const evidenceFile=path.join(folder,"mcp-success.jsonl");
+  const evidenceFile=path.join(folder,"codegraph-success.jsonl");
   const successes=fs.existsSync(evidenceFile)?fs.readFileSync(evidenceFile,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):[];
   const telemetry=arm==="C"?collectTelemetry(cwd,folder,events):undefined;
   for(const call of telemetry?.calls??[]){

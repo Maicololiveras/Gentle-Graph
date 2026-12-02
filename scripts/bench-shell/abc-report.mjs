@@ -23,6 +23,12 @@ export function reportABC(manifest){
   }
   Object.assign(manifest,{validRounds:valid,consolidated:totals});
   const lines=["# Benchmark A/B/C","",out,"","Profile: "+(manifest.profile??"default"),"",manifest.error??("Rondas válidas: "+(valid.join(", ")||"ninguna"))];
+  if(manifest.graphSHA)lines.push("","Gentle Graph: `"+manifest.graphSHA+"`");
+  if(manifest.shellSHA)lines.push("","Gentle Shell: `"+manifest.shellSHA+"`");
+  if(manifest.piCodegraph)lines.push("","pi-codegraph "+manifest.piCodegraph.version+" (`"+manifest.piCodegraph.sha+"`)");
+  if(manifest.codegraph)lines.push("","CodeGraph CLI: "+manifest.codegraph);
+  if(manifest.probeOnlyCredentials && manifest.preflight==="passed")
+    lines.push("","Cleanup check: "+manifest.preflightCount+" RPC loadouts, 0 model sessions.");
   for(const [i,order] of manifest.orders.entries()){
     const group=rows.filter(row=>row.round===i+1);
     lines.push("","## Ronda "+(i+1)+" · "+order,"",table(["Brazo","Tests","TS",...fields],group.map(row=>[row.arm,row.tests,row.typecheck,...fields.map(k=>row[k])])),"");

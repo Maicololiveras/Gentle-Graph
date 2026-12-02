@@ -1,5 +1,6 @@
 import {ranges,searchKey} from "./guide-replay.mjs";
-import {waitForLoadout,isCodeGraph} from "./abc-loadout.mjs";
+import {waitForLoadout,isNativeCodeGraph} from "./abc-loadout.mjs";
+import {daemonObservationFile,observeDaemon} from "./abc-codegraph.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -16,8 +17,7 @@ export default function capture(pi) {
   if (probe && process.env.GENTLE_ABC_CONTROL_ROLE && process.env.GENTLE_PI_AGENTS_CHILD==="1") return;
   if (probe) {
     pi.on("session_start", (_event, ctx) => {
-      // MCP connects asynchronously. No prompt is sent to this RPC session.
-      // Let the remaining session_start handlers run before waiting for MCP.
+      // No prompt is sent. Let the remaining session_start handlers run first.
       setImmediate(async () => {
         try{
           const state=await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM);
@@ -26,7 +26,16 @@ export default function capture(pi) {
             const result=await globalThis[Symbol.for("gentleGraph.benchControl")];
             if(!result)throw Error("Missing controlled Pi session");
             save("control-"+process.env.GENTLE_ABC_CONTROL_ROLE+".json",result);
-          }else save("preflight-tools.json",state);
+          }else{
+            save("preflight-tools.json",state);
+            if(process.env.GENTLE_ABC_ARM==="B"){
+              try{
+                if(!state.active.some(isNativeCodeGraph))throw Error("No native codegraph in B's preflight loadout");
+                const record=await observeDaemon(process.cwd(),process.env.HOME);
+                save(daemonObservationFile,{record});
+              }catch(error){save(daemonObservationFile,{error:String(error)});}
+            }
+          }
         }finally{ctx.shutdown();}
       });
     });
@@ -40,8 +49,8 @@ export default function capture(pi) {
     if(e.toolName==="graph_guide")fs.appendFileSync(path.join(dir,"navigation.jsonl"),JSON.stringify({
       phase:"end",time:Date.now(),session:ctx.sessionManager.getSessionId(),tool:e.toolName,id:e.toolCallId,error:e.isError,
       ranges:ranges(e.result?.content?.find(c=>c.type==="text")?.text)})+"\n");
-    if(isCodeGraph(e.toolName) && e.isError===false)
-      fs.appendFileSync(path.join(dir,"mcp-success.jsonl"),JSON.stringify({id:e.toolCallId,tool:e.toolName,success:true})+"\n");
+    if(isNativeCodeGraph(e.toolName) && e.isError===false)
+      fs.appendFileSync(path.join(dir,"codegraph-success.jsonl"),JSON.stringify({id:e.toolCallId,tool:e.toolName,success:true})+"\n");
   });
   pi.on("tool_execution_start", (e,ctx) => {
     const row = {time:Date.now(), id:e.toolCallId, parent:e.parentToolCallId, tool:e.toolName};
