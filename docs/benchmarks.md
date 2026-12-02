@@ -13,6 +13,8 @@ The script creates the Git fixture once, clears the graph index and starts a fre
 
 The p95 gates are below 150 ms for the cold guide, 15 ms for architecture detection and 2 ms per file for the small Python parser fixture. CI also runs `node scripts/bench-queries.mjs benchmark-host` on a checkout of Gentle Shell at `c9b59ea`. These timings measure engine behavior. Use agent comparisons to measure tokens, cost and implementation time.
 
+For JIT diagnostics locally, set `GENTLE_GRAPH_JIT_PROFILE=1`. The benchmark enables them automatically for `--check` in GitHub Actions. `phaseProfile.samples` replays the fixture in fresh processes after the uninstrumented gate series, with the graph cache removed again. Each phase has a call count, inclusive `ms`, and exclusive `selfMs`; don't add nested totals. `gitTrace` separates Git's internal regions from subprocess wall time, and `fsCalls` includes zero counts when Node did not walk or stat the fixture. `inventory-after-guide` and `format` are outside both gates. Standalone `arch` starts after that inventory and after the architecture profile is removed. Select the phases from the same diagnostic sample as the total; the replay does not reconstruct timings from older runs.
+
 The query job already sets `GENTLE_GRAPH_PROFILE=1`. Read its JSON lines from the `benchmark` marker for each query and attempt: `scopePhase` separates worker creation, Git layout and index, inventory proof and plan, and snapshot metadata; `git` gives each subprocess and operation; `scope` is the host interval up to sending the snapshot to the worker. Phase durations can overlap, and the plan interval can include the inventory proof, so use the final query timing for the gate rather than summing phases.
 
 ## Gentle Shell A/B v2
