@@ -88,7 +88,7 @@ export function gitPathsSync(root:string,args:string[],_grep=false,input?:string
   return gitTextSync(root,args,input,timeout)?.split("\0").filter(Boolean)??null;
 }
 
-// Consistent diagnostic for gitFailure on localized hosts.
+// Keep diagnostics consistent and prevent read-only status from rewriting the index.
 function gitEnv(){return {...process.env,LC_ALL:"C",GIT_OPTIONAL_LOCKS:"0"};}
 
 type GitResult={status:"ok"|"not_git"|"git_error";paths:string[];error?:GitScopeError};
@@ -204,9 +204,11 @@ export function gitWorkspaceInventory(root: string): Inventory | null {
   return inventory && !nativeIndexStillCurrent()?fallback():inventory;
 }
 function inventoryFromStatus(root:string,tracked:string[]):Inventory|null{
-  // Git owns changed and untracked paths, including ignore rules. Request
-  // complete filenames once instead of refreshing again for nested paths.
-  const rows=gitPathsSync(root,["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."]);
+  // The native decoder proved this is a worktree root. Omit the pathspec
+  // so normal status can use Git's untracked cache; expand only collapsed rows.
+  const status=(untracked:"normal"|"all")=>gitPathsSync(root,["status","--porcelain=v1","-z","--no-renames",`--untracked-files=${untracked}`]);
+  let rows=status("normal");
+  if (rows?.some(row=>row.startsWith("?? ") && row.endsWith("/"))) rows=status("all");
   if (rows === null) return null;
   const dirty=new Set<string>(), untracked:string[]=[];
   for (const row of rows) {
