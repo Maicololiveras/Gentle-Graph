@@ -76,10 +76,12 @@ function gitFailure(root:string, args:string[], failure:GitFailure):null|string 
 }
 
 function gitTextSync(root:string,args:string[],input?:string,timeout=4000):string|null {
+  const started=process.env.GENTLE_GRAPH_PROFILE==="1"?performance.now():undefined;
   try {
     return execFileSync(gitExecutable(),args,{cwd:root,encoding:"utf8",windowsHide:true,timeout,
       maxBuffer:MAX_OUTPUT,input,stdio:[input===undefined?"ignore":"pipe","pipe","pipe"],env:gitEnv()});
   } catch(error) {return gitFailure(root,args,error);}
+  finally {if(started!==undefined)profileGit(args,started,"sync");}
 }
 
 export function gitPathsSync(root:string,args:string[],_grep=false,input?:string,timeout=4000):string[]|null{
@@ -113,6 +115,10 @@ function profileGitOperation(args:string[]){
   return command;
 }
 
+function profileGit(args:string[],started:number,mode:"sync"|"async"){
+  console.error(JSON.stringify({graphProfile:"git",command:args[0],operation:profileGitOperation(args),mode,ms:performance.now()-started}));
+}
+
 async function executeGitPaths(root:string,args:string[],input?:string,timeout=4000):Promise<string[]|null>{
   const started=process.env.GENTLE_GRAPH_PROFILE==="1"?performance.now():undefined;
   try {
@@ -122,7 +128,7 @@ async function executeGitPaths(root:string,args:string[],input?:string,timeout=4
   } catch(error){
     return gitFailure(root,args,error)===null?null:[];
   } finally {
-    if(started!==undefined)console.error(JSON.stringify({graphProfile:"git",command:args[0],operation:profileGitOperation(args),ms:performance.now()-started}));
+    if(started!==undefined)profileGit(args,started,"async");
   }
 }
 
@@ -312,15 +318,19 @@ async function metadata(files:string[]):Promise<string>{
 
 export type ScopeProfile = (phase:string,startedAt:number,detail?:string)=>void;
 
+function looseHeadOid(layout:GitLayout){
+  try{
+    const head=fs.readFileSync(path.join(layout.dir,"HEAD"),"utf8").trimEnd();
+    const oid=head.startsWith("ref: ")?fs.readFileSync(path.join(layout.common,head.slice(5)),"utf8").trimEnd():head;
+    if(/^[0-9a-f]{40}$/.test(oid))return oid;
+  }catch{/* Let Git handle refs not available as loose files. */}
+}
+
 async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],untracked:string[],staged:string[],changedOnDisk:string[],profile?:ScopeProfile):Promise<[GitSnapshot,Inventory]|undefined>{
   const started=profile?performance.now():0;
   const markers=controlFiles(root,layout);
-  const head=fs.readFileSync(markers[0],"utf8").trimEnd();
-  let oid=head;
-  if(head.startsWith("ref: ")){
-    try{oid=fs.readFileSync(markers.at(-1),"utf8").trimEnd();}catch{oid="";}
-  }
-  if(/^[0-9a-f]{40}$/.test(oid)){
+  const oid=looseHeadOid(layout);
+  if(oid){
     const changed=[...new Set([...untracked,...staged,...changedOnDisk])].filter(f=>!f.startsWith(".gentle-graph/") || f===".gentle-graph/guide.json");
     markers.push(...changed.map(f=>path.join(root,f)));
     const stamp=await metadata(markers);
@@ -342,6 +352,18 @@ export function coldTrackedPaths(root:string,layout=rootLayout(root)){
 
 async function prepareWindowsGuideScope(root:string,layout:GitLayout,tracked:string[],profile?:ScopeProfile):Promise<[GitSnapshot|null,Inventory|null]>{
   const planStart=profile?performance.now():0;
+  async function fromGit():Promise<[GitSnapshot|null,Inventory|null]>{
+    profile?.("plan",planStart,"guide-generic-fallback");
+    const snapshot=await gitSnapshot(root,undefined,profile);
+    if(!snapshot)return [null,await gitSessionInventory(root,null)];
+    const untracked=snapshot.untracked??[];
+    const inventory={files:[...tracked,...untracked],untracked};
+    snapshot.inventory=inventory;
+    return [snapshot,inventory];
+  }
+  // When HEAD needs Git (for example a packed branch ref), porcelain v2
+  // supplies both branch identity and changed paths. Do not start a different plan.
+  if(!looseHeadOid(layout))return fromGit();
   // The fast proof does not interpret ignores. An unfamiliar entry, even
   // node_modules, delegates to Git; do not spawn a staged diff before it.
   const clean=tracked.length<=5000 && await onlyTrackedEntries(root,tracked);
@@ -366,10 +388,8 @@ async function prepareWindowsGuideScope(root:string,layout:GitLayout,tracked:str
       if(prepared)return prepared;
     }
   }
-  // Neither plan could build a snapshot (for example, an unresolved HEAD).
-  // Recover through the generic Git path, not the symbol-query prefetch.
-  profile?.("plan",planStart,"guide-generic-fallback");
-  return Promise.all([gitSnapshot(root,undefined,profile),gitSessionInventory(root,null)]);
+  // HEAD may have changed while a selected plan was in flight.
+  return fromGit();
 }
 
 export async function prepareColdScope(root:string, inspectTerm?:string, impact=false,profile?:ScopeProfile):Promise<[GitSnapshot|null,Inventory|null]>{

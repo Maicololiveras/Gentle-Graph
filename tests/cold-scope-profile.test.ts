@@ -82,6 +82,22 @@ it("uses the Windows cold guide metadata plan for a tracked linked checkout", {s
   assert.ok(scopeEvents.some(e=>e.phase==="plan" && e.detail==="guide-metadata"));
 });
 
+it("uses one native status plan for Windows cold guide with a packed branch ref", {skip:process.platform!=="win32"},t=>{
+  for(const ignored of [false,true]){
+    const {root}=fixture(t);
+    git(root,"pack-refs","--all","--prune");
+    const ref=git(root,"symbolic-ref","HEAD").trim();
+    assert.equal(fs.existsSync(path.join(root,".git",ref)),false);
+    if(ignored)fs.mkdirSync(path.join(root,"node_modules"));
+    fs.writeFileSync(path.join(root,"auth.ts"),"export function verifyPacked() { return true; }\n");
+    git(root,"add","auth.ts");
+    const {text,scopeEvents}=query(root,"guide","verifyPacked");
+    assert.match(text,/auth\.ts.*verifyPacked/);
+    assert.deepEqual(scopeEvents.filter(e=>e.graphProfile==="git").map(e=>e.operation),["status:v2"]);
+    assert.ok(scopeEvents.some(e=>e.phase==="plan" && e.detail==="guide-generic-fallback"));
+  }
+});
+
 it("profiles inspect preparation without replacing working-tree or untracked matches",t=>{
   const {linked}=fixture(t);
   fs.writeFileSync(path.join(linked,"tsconfig.json"),JSON.stringify({compilerOptions:{baseUrl:".",paths:{"@scope/*":["local/*"]}}}));
