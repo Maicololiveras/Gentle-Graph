@@ -7,6 +7,7 @@ on:
       - "scripts/bench-shell/multilayer/**"
       - "scripts/bench-shell/delegated/**"
       - "scripts/bench-gentle-shell.mjs"
+      - "tests/bench-abc.test.mjs"
       - ".github/workflows/abc-cleanup.yml"
 permissions:
   contents: read
@@ -30,39 +31,100 @@ jobs:
           repository: Gentleman-Programming/gentle-shell
           ref: c9b59eab57a56224c76b99e1caa9bb94cb113dc8
           path: benchmark-host
+      - uses: actions/checkout@v4
+        with:
+          repository: carolitascl/pi-codegraph
+          ref: fbe9124d22a8b06aceada65792561e66d18acdf2
+          path: benchmark-pi-codegraph
+          persist-credentials: false
       - name: Install pinned tools on the disposable runner
         working-directory: benchmark-host
-        run: npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund typescript@5.9.3 @types/node@24.13.3 typebox@1.1.38 @earendil-works/pi-coding-agent@1.6.0 @earendil-works/pi-ai@1.6.0 @earendil-works/pi-tui@1.6.0
-      - name: Exercise all nine RPC sessions and verify cleanup without model calls
+        run: >
+          npm install --no-save --package-lock=false --ignore-scripts
+          --no-audit --no-fund typescript@5.9.3 @types/node@24.13.3
+          typebox@1.1.38 @earendil-works/pi-coding-agent@1.6.0
+          @earendil-works/pi-ai@1.6.0 @earendil-works/pi-tui@1.6.0
+      - name: Check nine RPC loadouts and cleanup without model calls
         shell: pwsh
+        env:
+          ABC_PROFILE: ${{ matrix.profile }}
         run: |
           $ErrorActionPreference = 'Stop'
           $prefix = Join-Path $env:RUNNER_TEMP codegraph-tools
-          npm install --prefix $prefix --no-audit --no-fund @colbymchenry/codegraph@1.6.4
+          $output = Join-Path $env:RUNNER_TEMP abc-evidence
+          $hostRepo = 'benchmark-host'
+          $profile = $env:ABC_PROFILE
+          $pkg = '@colbymchenry/codegraph@1.6.4'
+          npm install --prefix $prefix --no-audit --no-fund $pkg
           if ($LASTEXITCODE) { throw 'CodeGraph installation failed' }
-          $env:PATH = "$(Join-Path $prefix 'node_modules/.bin');$env:PATH"
-          $package = Join-Path $prefix 'node_modules/@colbymchenry/codegraph'
-          $metadata = Get-Content (Join-Path $package 'package.json') -Raw | ConvertFrom-Json
-          $cli = (Resolve-Path (Join-Path $package $metadata.bin.codegraph)).Path
-          Write-Host "Testing $($metadata.name) $($metadata.version) from $cli"
-
-          $node = (Get-Command node).Source
-          $env:GENTLE_ABC_MCP_CONFIG = Join-Path $env:RUNNER_TEMP codegraph-config.json
-          @{mcpServers=@{codegraph=@{command=$node;args=@($cli,'serve','--mcp')}}} | ConvertTo-Json -Depth 5 | Set-Content $env:GENTLE_ABC_MCP_CONFIG
-          $env:CODEGRAPH_PREPARE_ARGV = ConvertTo-Json -Compress -InputObject @($node,$cli,'init','--yes','--local-only')
+          $competitor = (Resolve-Path benchmark-pi-codegraph).Path
+          $env:GENTLE_ABC_PI_CODEGRAPH = $competitor
+          $env:GENTLE_ABC_CODEGRAPH_PREFIX = $prefix
+          $env:GENTLE_ABC_OUTPUT_DIR = $output
+          $env:GIT_CEILING_DIRECTORIES = node -p 'require("node:os").tmpdir()'
           function Inventory {
-            @(git worktree list --porcelain; git -C benchmark-host worktree list --porcelain; Get-ChildItem -Directory ([IO.Path]::GetTempPath()) -Filter 'gentle-abc-*' | ForEach-Object FullName) -join "`n"
+            @(
+              git worktree list --porcelain
+              git -C $hostRepo worktree list --porcelain
+              Get-ChildItem -Directory ([IO.Path]::GetTempPath()) `
+                -Filter 'gentle-abc-*' | ForEach-Object FullName
+            ) -join "`n"
           }
           $before = Inventory
-          node scripts/bench-gentle-shell.mjs --abc benchmark-host --profile ${{ matrix.profile }} --cleanup-check
+          node scripts/bench-gentle-shell.mjs --abc $hostRepo `
+            --profile $profile --cleanup-check
           if ($LASTEXITCODE) {
-            $dir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Gentle-Graph/benchmarks/abc-1c6dbb5-c9b59ea'
-            Get-ChildItem $dir -Recurse -Include prepare.log,preflight.log,cleanup.json,clean-typecheck.txt | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName -Tail 15 }
+            $logs = 'prepare.log', 'preflight.log', 'control-*.log', `
+              'summary.json', 'cleanup.json', 'clean-typecheck.txt', `
+              'codegraph-daemon*.json'
+            Get-ChildItem $output -Recurse -Include $logs `
+              -ErrorAction SilentlyContinue | ForEach-Object {
+                Write-Host $_.FullName
+                Get-Content $_.FullName -Tail 15
+              }
             throw 'Cleanup check failed'
           }
-          if ((Inventory) -cne $before) { throw 'Worktree or temp directory inventory changed' }
-          $output = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Gentle-Graph/benchmarks/abc-1c6dbb5-c9b59ea'
-          $run = Get-ChildItem $output -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          $summary = Get-Content (Join-Path $run.FullName summary.json) -Raw | ConvertFrom-Json
-          if ($summary.profile -ne "${{ matrix.profile }}" -or $summary.preflightCount -ne 9 -or !$summary.probeOnlyCredentials -or $summary.rows.Count -ne 0) { throw 'Unexpected run evidence' }
-          Write-Host "Verified 9 RPC loadouts, 0 model sessions, identical worktree and directory inventories. CodeGraph $($summary.codegraph)."
+          if ((Inventory) -cne $before) { throw 'ABC inventory changed' }
+          $run = (Get-ChildItem $output -Directory |
+            Sort-Object Name -Descending | Select-Object -First 1).FullName
+          function Evidence($dir, $file) {
+            Get-Content (Join-Path $dir $file) -Raw | ConvertFrom-Json
+          }
+          $summary = Evidence $run 'summary.json'
+          if ($summary.profile -ne $profile -or $summary.preflightCount -ne 9 `
+            -or !$summary.probeOnlyCredentials -or $summary.rows.Count -ne 0) {
+            throw 'Unexpected run evidence'
+          }
+          $pin = 'fbe9124d22a8b06aceada65792561e66d18acdf2'
+          if ($summary.piCodegraph.sha -ne $pin `
+            -or $summary.codegraph -ne '1.6.4' `
+            -or $summary.piCodegraph.version -ne '0.1.0') {
+            throw 'Unexpected CodeGraph pins'
+          }
+          foreach ($round in 1..3) {
+            $armB = Join-Path $run "r$round-gs-codegraph"
+            $daemon = Evidence $armB 'codegraph-daemon.json'
+            $armEvidence = Evidence $armB 'preflight.json'
+            $probe = $daemon.checks | Where-Object { $_.phase -eq 'preflight' }
+            $failed = @($daemon.checks | Where-Object {
+              !$_.gone -or $_.livePids.Count -or $_.error
+            })
+            if ($daemon.root -ne $armEvidence.packages[0] `
+              -or $daemon.observed.root -ne $daemon.root `
+              -or $daemon.observed.version -ne '1.6.4' `
+              -or $daemon.observed.pid -le 0 `
+              -or $probe.pids -notcontains $daemon.observed.pid `
+              -or $failed.Count) {
+              throw "Missing CodeGraph shutdown evidence in round $round"
+            }
+            foreach ($name in 'gs-base', 'gs-gentle-graph') {
+              $other = Join-Path $run "r$round-$name"
+              $otherEvidence = Evidence $other 'preflight.json'
+              $unexpected = Test-Path (Join-Path $other 'codegraph-daemon.json')
+              if ($otherEvidence.indexAfterPreflight -or $unexpected) {
+                throw "Unexpected CodeGraph evidence at $other"
+              }
+            }
+          }
+          Write-Host '9 RPC loadouts; 0 model sessions; 3 daemon shutdowns.'
+          Write-Host "Unchanged inventory. CodeGraph $($summary.codegraph)."
