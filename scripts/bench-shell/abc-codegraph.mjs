@@ -8,7 +8,14 @@ export const piCodegraphPin={repo:"https://github.com/carolitascl/pi-codegraph",
 export const codegraphVersion="1.6.4";
 const metadata=root=>JSON.parse(fs.readFileSync(path.join(root,"package.json"),"utf8"));
 const run=(bin,args,options)=>execFileSync(bin,args,{encoding:"utf8",windowsHide:true,...options}).trim();
-const samePath=(a,b)=>path.relative(a,b)==="";
+export function canonicalPath(p){
+  const resolved=path.resolve(p);
+  try{return fs.realpathSync.native(resolved);}
+  catch(error){if(error.code==="ENOENT")return resolved;throw error;}
+}
+
+const pathKey=p=>process.platform==="win32"?p.toLowerCase():p;
+const samePath=(a,b)=>pathKey(canonicalPath(a))===pathKey(canonicalPath(b));
 
 // Do not inherit Node hooks, provider credentials, package manager or agent overrides.
 export function platformEnvironment(inherited=process.env){
@@ -34,7 +41,7 @@ export function assertVisibleTrackedFiles(root,inherited=process.env){
 
 export function resolvePiCodegraph(checkout,snapshot){
   if(!checkout)throw Error("Set GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout.");
-  const root=fs.realpathSync(checkout);
+  const root=canonicalPath(checkout);
   const git=pinnedGit(root);
   const invalid=reason=>Error(`Expected a clean pi-codegraph ${piCodegraphPin.version} checkout at ${piCodegraphPin.sha}: ${root} (${reason})`);
   if(!samePath(root,git(["rev-parse","--show-toplevel"]).trim()))throw invalid("not the checkout root");
@@ -58,13 +65,16 @@ export function resolvePiCodegraph(checkout,snapshot){
 
 export function resolveCodegraphCli(prefix){
   if(!prefix)throw Error("Set GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph "+codegraphVersion+".");
-  const modules=path.join(fs.realpathSync(prefix),"node_modules");
+  const modules=path.join(canonicalPath(prefix),"node_modules");
   const packageRoot=path.join(modules,"@colbymchenry","codegraph");
   const pkg=metadata(packageRoot);
   if(pkg.name!=="@colbymchenry/codegraph" || pkg.version!==codegraphVersion)
     throw Error("Expected local @colbymchenry/codegraph "+codegraphVersion+" at "+modules);
-  const binDir=path.join(modules,".bin");
-  return {binDir,binary:fs.realpathSync(path.join(binDir,"codegraph.cmd")),entry:fs.realpathSync(path.join(packageRoot,pkg.bin.codegraph))};
+  const binDir=canonicalPath(path.join(modules,".bin"));
+  const binary=canonicalPath(path.join(binDir,"codegraph.cmd")),entry=canonicalPath(path.join(packageRoot,pkg.bin.codegraph));
+  fs.accessSync(binary,fs.constants.R_OK);
+  fs.accessSync(entry,fs.constants.R_OK);
+  return {binDir,binary,entry};
 }
 
 export async function prepareCodegraphIndex({entry},cwd,runInJob){
@@ -78,7 +88,7 @@ export function verifyCodegraphPath({binary},cwd,env){
   const {SystemRoot="C:\\Windows"}=process.env;
   const where=path.join(SystemRoot,"System32","where.exe");
   const first=run(where,["codegraph"],{cwd,env}).split(/\r?\n/).find(p=>/\.(exe|cmd|bat|com)$/i.test(p));
-  if(!first || !samePath(fs.realpathSync(first),binary))
+  if(!first || !samePath(first,binary))
     throw Error("codegraph on PATH must resolve to the pinned local shim: "+binary);
   const version=run(path.join(SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe"),
     ["-NoProfile","-NonInteractive","-Command","& $env:GENTLE_ABC_VERSION_BIN --version; exit $LASTEXITCODE"],
@@ -96,11 +106,10 @@ function readOptional(file){
 }
 
 function daemonPaths(cwd,home){
-  const root=fs.realpathSync.native(path.resolve(cwd));
+  const root=canonicalPath(cwd);
   // CodeGraph 1.6.4 hashes canonicalProjectRoot, which folds Windows path casing.
-  const canonical=process.platform==="win32"?root.toLowerCase():root;
-  const key=createHash("sha256").update(canonical).digest("hex").slice(0,16);
-  return {root,registry:path.join(home,".codegraph","daemons",key+".json"),lock:path.join(root,".codegraph","daemon.pid")};
+  const key=createHash("sha256").update(pathKey(root)).digest("hex").slice(0,16);
+  return {root,registry:path.join(canonicalPath(home),".codegraph","daemons",key+".json"),lock:path.join(root,".codegraph","daemon.pid")};
 }
 
 const validPid=pid=>Number.isInteger(pid) && pid>0 && pid<=0x7fffffff;
@@ -123,7 +132,7 @@ export async function observeDaemon(cwd,home,{timeout=120_000,interval=100,isAli
     // The pinned CLI publishes the registry after binding the Windows pipe.
     // The worktree lock alone may exist before bind and is not a readiness witness.
     if(matchesRoot(record,root) && validIdentity(record) && record.version===codegraphVersion && isAlive(record.pid))
-      return record;
+      return {...record,root};
     if(performance.now()>=deadline)throw Error("No matching live CodeGraph registry record for "+root+" at "+registry);
     await delay(interval);
   }
@@ -162,7 +171,7 @@ export async function waitForDaemonExit(cwd,home,witness,{timeout=5000,interval=
 // Runs after runPi's private Windows job has been released, even on a probe error.
 // Never send a signal to a recorded PID: evidence outside the job may be stale.
 export function codegraphReleaseGuard({cwd,home,folder}){
-  const root=fs.realpathSync(cwd),file=path.join(folder,"codegraph-daemon.json");
+  const root=canonicalPath(cwd),file=path.join(folder,"codegraph-daemon.json");
   const evidence={root,observed:null,checks:[]},retired=new Set();
   return async (phase,run,{expectWitness=false}={})=>{
     let result, runError;

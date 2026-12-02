@@ -10,7 +10,7 @@ import {sessionMetrics} from "./session-metrics.mjs";
 import {capturePatch, cleanWorktrees} from "./abc-worktree.mjs";
 import {openWindowsJob} from "./abc-job.mjs";
 import {defaultRoute,checkTools,isNativeCodeGraph as isCG} from "./abc-loadout.mjs";
-import {codegraphReleaseGuard,codegraphVersion,piCodegraphPin,platformEnvironment,prepareCodegraphIndex,resolvePiCodegraph,resolveCodegraphCli,verifyCodegraphPath} from "./abc-codegraph.mjs";
+import {canonicalPath,codegraphReleaseGuard,codegraphVersion,piCodegraphPin,platformEnvironment,prepareCodegraphIndex,resolvePiCodegraph,resolveCodegraphCli,verifyCodegraphPath} from "./abc-codegraph.mjs";
 import {collectTelemetry} from "./abc-telemetry.mjs";
 import {reportABC} from "./abc-report.mjs";
 
@@ -85,7 +85,7 @@ export function armEnvironment({cwd,home,agent,profile,arm,folder,binDir,cleanup
     CODEGRAPH_NO_UPDATE_CHECK:"1",CODEGRAPH_TELEMETRY:"0"});
   // The pinned extension skips registry work when offline, including in paid B sessions.
   if(cleanupCheck || arm==="B")env.PI_OFFLINE="1";
-  return env;
+  return parentEnvironment(profile,env);
 }
 
 function checkIndex(cgDir,arm){
@@ -122,7 +122,7 @@ export async function runABC(argv){
   fs.mkdirSync(parent,{recursive:true});
   const out=fs.mkdtempSync(path.join(parent,new Date().toISOString().replace(/[:.]/g,"-")+"-"));
   console.log("ABC evidence:",out);
-  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"gentle-abc-"));
+  const temp=canonicalPath(fs.mkdtempSync(path.join(os.tmpdir(),"gentle-abc-")));
   const piCodegraph=path.join(temp,"pi-codegraph");
   const worktrees=[];
   function checkout(root,dest,sha){

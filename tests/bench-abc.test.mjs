@@ -200,6 +200,7 @@ test("ABC gives only B the pinned package and scopes all agent homes and package
       for(const name of ["NODE_OPTIONS","NODE_PATH","NODE_V8_COVERAGE","GENTLE_PI_AGENTS_CHILD","GENTLE_ABC_CONTROL_ROLE",
         "GENTLE_ABC_KEEP_HOST_IPC","CODEGRAPH_DIR","GIT_DIR","NODE_EXTRA_CA_CERTS"])assert.equal(env[name],undefined,name);
       assert.equal(env.SystemRoot,"windows-root");
+      assert.equal(env.GENTLE_PI_ORCHESTRATOR_MODE,profile==="delegated"?"full-delegation":undefined);
       assert.equal(env.TEMP,path.join(home,"tmp"));
       assert.equal(env.TMP,env.TEMP);
       for(const name of ["PI_CODING_AGENT_DIR","GENTLE_PI_AGENT_HOME","GENTLE_SHELL_HOME"])assert.equal(env[name],agent);
@@ -257,7 +258,7 @@ test("B rejects replacement checkout content and snapshots the original pinned b
   assert(!fs.existsSync(snapshot));
   fs.writeFileSync(file,pinned);
   git("add","extension.ts");
-  assert.equal(resolvePiCodegraph(root,snapshot),root);
+  assert.equal(resolvePiCodegraph(root,snapshot),fs.realpathSync.native(root));
   fs.writeFileSync(file,"// post-validation edit\n");
   assert.deepEqual(fs.readFileSync(path.join(snapshot,"extension.ts")),pinned);
 });
@@ -328,10 +329,36 @@ test("CodeGraph preflight prepares a nonempty local index through the pinned Nod
   });
 });
 
+test("a Windows short-path alias and the long root identify the same daemon",async t=>{
+  const {createHash}=await import("node:crypto");
+  const {canonicalPath,observeDaemon,waitForDaemonExit}=await import("../scripts/bench-shell/abc-codegraph.mjs");
+  const scratch=fs.mkdtempSync(path.join(os.tmpdir(),"abc-short-path-"));
+  t.after(()=>fs.rmSync(scratch,{recursive:true,force:true}));
+  let alias=path.join(scratch,"runneradmin fixture");
+  fs.mkdirSync(alias);
+  const root=fs.realpathSync.native(alias);
+  if(alias.toLowerCase()===root.toLowerCase()){
+    alias=path.join(scratch,"RUNNER~1");
+    // If the volume did not generate this short name, exercise a directory alias instead.
+    if(!fs.existsSync(alias))fs.symlinkSync(root,alias,process.platform==="win32"?"junction":"dir");
+    else t.diagnostic("Using the real NTFS short name RUNNER~1");
+  }
+  assert.equal(fs.realpathSync.native(alias),root);
+  const missing=path.join(root,"missing");
+  assert.equal(canonicalPath(missing),path.resolve(missing));
+  const home=path.join(root,"home"),registry=path.join(home,".codegraph","daemons");
+  const key=createHash("sha256").update(process.platform==="win32"?root.toLowerCase():root).digest("hex").slice(0,16);
+  const record={root:alias,pid:100,version:"1.6.4",socketPath:"fixture",startedAt:1};
+  fs.mkdirSync(registry,{recursive:true});
+  fs.writeFileSync(path.join(registry,key+".json"),JSON.stringify(record));
+  assert.deepEqual(await observeDaemon(alias,home,{timeout:0,isAlive:()=>true}),{...record,root});
+  assert.deepEqual(await waitForDaemonExit(root,home,record,{timeout:0,isAlive:()=>false}),{gone:true,pids:[100],livePids:[]});
+});
+
 test("daemon evidence binds the live registry record to B and checks both witnessed and newly discovered PIDs after release",async t=>{
   const {createHash}=await import("node:crypto");
   const {codegraphReleaseGuard,observeDaemon,waitForDaemonExit}=await import("../scripts/bench-shell/abc-codegraph.mjs");
-  const temp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),"abc-daemon-evidence-")));
+  const temp=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),"abc-daemon-evidence-")));
   t.after(()=>fs.rmSync(temp,{recursive:true,force:true}));
   const root=path.join(temp,"Arm-B"),home=path.join(temp,"home-b");
   const registry=path.join(home,".codegraph","daemons"),index=path.join(root,".codegraph");
