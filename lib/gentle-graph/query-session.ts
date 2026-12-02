@@ -75,6 +75,9 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:Ab
   if (lane.closed) throw new Error("Graph session has ended");
   const cold = !lane.worker;
   const started=process.env.GENTLE_GRAPH_PROFILE==="1"?performance.now():undefined;
+  const profile=started===undefined?undefined:(phase:string,at:number,detail?:string)=>{
+    console.error(JSON.stringify({graphProfile:"scopePhase",kind:query.kind,phase,ms:performance.now()-at,detail}));
+  };
   function startWorker() {
     const data = {...query, profileStart:started};
     if (process.platform !== "win32" || query.kind !== "inspect" || protocolLiteral(query.term) === query.term ||
@@ -108,6 +111,7 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:Ab
   }
   const bootStarted = performance.now();
   const worker = lane.worker ??= startWorker();
+  if(cold)profile?.("worker-create",bootStarted);
   return new Promise((resolve, reject) => {
     let bootMs = 0;
     let workStarted: number;
@@ -185,7 +189,7 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:Ab
     worker.once("error", error);
     async function send() {
       // Run the first Git commands while Node loads the language adapters in the worker.
-      const prepared = cold ? await prepareColdScope(query.root, !query.scope && query.kind !== "guide" ? query.term : undefined, query.kind === "impact") : undefined;
+      const prepared = cold ? await prepareColdScope(query.root, !query.scope && query.kind !== "guide" ? query.term : undefined, query.kind === "impact",profile) : undefined;
       if(started!==undefined)console.error(JSON.stringify({graphProfile:"scope",kind:query.kind,cold,ms:performance.now()-started}));
       if (lane.worker === worker) worker.postMessage({queryId,query, prepared, inventoryReady:started === undefined ? undefined : performance.now()});
     }
