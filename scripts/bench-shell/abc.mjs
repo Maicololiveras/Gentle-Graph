@@ -29,6 +29,10 @@ const run = (bin,args,options={}) => execFileSync(bin,args,{windowsHide:true,enc
 const ps = (script,env=process.env) => run("powershell.exe",["-NoProfile","-NonInteractive","-Command",script],{env});
 const isGG = n => n.startsWith("graph_");
 
+export function parentEnvironment(profile,env){
+  return profile==="delegated" ? {...env,GENTLE_PI_ORCHESTRATOR_MODE:"full-delegation"} : env;
+}
+
 export function profileArgs(argv){
   const args=[...argv],i=args.indexOf("--profile");
   const profile=i===-1?"default":args[i+1];
@@ -132,10 +136,10 @@ export async function runABC(argv){
       fs.mkdirSync(agent,{recursive:true});
       checkout(repo,cwd,shellSHA);
       save(path.join(agent,"settings.json"),{packages:[cwd]});
-      const env={...process.env,HOME:home,USERPROFILE:home,APPDATA:path.join(home,"Roaming"),LOCALAPPDATA:path.join(home,"Local"),
+      const env=parentEnvironment(profile,{...process.env,HOME:home,USERPROFILE:home,APPDATA:path.join(home,"Roaming"),LOCALAPPDATA:path.join(home,"Local"),
         PI_CODING_AGENT_DIR:agent,GENTLE_PI_AGENT_HOME:agent,GENTLE_PI_CONFIG_HOME:path.join(home,".pi","gentle-ai"),
         XDG_CONFIG_HOME:path.join(home,"config"),XDG_DATA_HOME:path.join(home,"data"),XDG_CACHE_HOME:path.join(home,"cache"),
-        GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:thinking,GENTLE_ABC_PROFILE:profile,GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder};
+        GENTLE_WORKTREE_ROOT:cwd,GENTLE_BENCH_THINKING:thinking,GENTLE_ABC_PROFILE:profile,GENTLE_ABC_ARM:arm,GENTLE_ABC_EVIDENCE:folder});
       delete env.GENTLE_SHELL_CHILD_PACKAGE_INJECTION;
       env.GENTLE_GRAPH_TELEMETRY=arm==="C"?"1":"0";
       if(profile==="delegated"){

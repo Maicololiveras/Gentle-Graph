@@ -283,3 +283,12 @@ test("control blocks provider commands and requires a matching child state",asyn
     }
   }
 });
+
+test("only delegated overrides the parent orchestrator mode in every arm",async()=>{
+  const {parentEnvironment}=await import("../scripts/bench-shell/abc.mjs");
+  for(const arm of ["A","B","C"]) for(const inherited of [{},{GENTLE_PI_ORCHESTRATOR_MODE:"organic"}]){
+    const base={...inherited,GENTLE_ABC_ARM:arm};
+    assert.deepEqual(parentEnvironment("delegated",base),{...base,GENTLE_PI_ORCHESTRATOR_MODE:"full-delegation"});
+    for(const profile of ["default","multilayer"])assert.deepEqual(parentEnvironment(profile,base),base);
+  }
+});

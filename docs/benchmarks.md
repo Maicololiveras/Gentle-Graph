@@ -72,3 +72,5 @@ Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-a691e39-
 [Project overview](../README.md) · [Contributor checks](../CONTRIBUTING.md)
 
 In `guideReplay`, `usedRange` means the next read overlaps a suggested range in the same file. `exactRange` requires both boundaries to match; `requestedLines` is the requested limit (null if absent), not the number of lines returned.
+
+Only `--profile delegated` sets `GENTLE_PI_ORCHESTRATOR_MODE=full-delegation` for the parent in all three arms. Other profiles keep the inherited environment.
