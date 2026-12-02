@@ -3,11 +3,11 @@ import {spawnSync} from "node:child_process";
 import {it} from "node:test";
 import {fileURLToPath} from "node:url";
 
-function sample(ci:boolean) {
+function sample(ci:boolean,preload:string[] = []) {
   const env={...process.env};
   delete env.GENTLE_GRAPH_JIT_PROFILE;
   env.GITHUB_ACTIONS=String(ci);
-  const run=spawnSync(process.execPath,["scripts/bench-jit.mjs","800","1","--check"],{
+  const run=spawnSync(process.execPath,[...preload,"scripts/bench-jit.mjs","800","1","--check"],{
     cwd:fileURLToPath(new URL("../",import.meta.url)),env,encoding:"utf8",windowsHide:true,
   });
   assert.ifError(run.error);
@@ -50,3 +50,24 @@ it("keeps the JIT gate series unprofiled and emits separate phase diagnostics on
     assert.ok(p.count>0 && Number.isFinite(p.ms) && p.ms>=p.selfMs && p.selfMs>=0,name);
   }
 });
+
+for(const [label,operation,expectedSamples] of [["setup","mkdtempSync",0],["cleanup","rmSync",1]] as const){
+  it(`reports the original gate even when diagnostic trace ${label} fails`,()=>{
+    const shim=`import fs from 'node:fs';
+const operation=${JSON.stringify(operation)}, original=fs[operation];
+fs[operation]=function(file,...args){
+  if(String(file).includes('gentle-jit-trace-')){
+    if(operation==='rmSync')original.call(this,file,...args);
+    throw Error('fixture trace ${label} failure');
+  }
+  return original.call(this,file,...args);
+};`;
+    const result=sample(true,["--import",`data:text/javascript,${encodeURIComponent(shim)}`]);
+    assert.equal(result.runs.length,1);
+    for(const key of ["coldGuideMs","architectureMs","pythonMsPerFile"]){
+      assert.equal(result.summary[key].p95,result.runs[0][key]);
+    }
+    assert.equal(result.phaseProfile.samples.length,expectedSamples);
+    assert.match(result.phaseProfile.error,new RegExp(`fixture trace ${label} failure`));
+  });
+}

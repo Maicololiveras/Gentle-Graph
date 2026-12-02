@@ -96,13 +96,14 @@ try {
   const profileRequested = process.env.GENTLE_GRAPH_JIT_PROFILE === "1" ||
     (process.env.GITHUB_ACTIONS === "true" && process.argv.includes("--check"));
   if (profileRequested) {
-    const trace = fs.mkdtempSync(path.join(os.tmpdir(),"gentle-jit-trace-"));
-    const hook = new URL("./jit-phase-hook.mjs",import.meta.url).href;
     // The diagnostic series runs after the gate series. Keeping the trace
     // outside the fixture also keeps it out of the inventory.
     const phaseProfile = {mode:"separate-replay",samples:[]};
     result.phaseProfile = phaseProfile;
+    let trace;
     try {
+      trace = fs.mkdtempSync(path.join(os.tmpdir(),"gentle-jit-trace-"));
+      const hook = new URL("./jit-phase-hook.mjs",import.meta.url).href;
       for (let i = 0; i < repetitions; i++) {
         const traceFile = path.join(trace,`${i}.json`);
         const diagnostic = sample(["--import",hook],{...process.env,GIT_TRACE2_EVENT:traceFile});
@@ -111,7 +112,14 @@ try {
     } catch (error) {
       phaseProfile.error = String(error);
     } finally {
-      fs.rmSync(trace,{recursive:true,force:true,maxRetries:8,retryDelay:200});
+      if (trace) {
+        try {
+          fs.rmSync(trace,{recursive:true,force:true,maxRetries:8,retryDelay:200});
+        } catch (error) {
+          const message = `Trace cleanup: ${String(error)}`;
+          phaseProfile.error = phaseProfile.error ? `${phaseProfile.error}; ${message}` : message;
+        }
+      }
     }
   }
   console.log(JSON.stringify(result, null, 2));
