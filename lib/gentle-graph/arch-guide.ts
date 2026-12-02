@@ -1,3 +1,4 @@
+import {markdownSection} from "./markdown-section.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { guideTest, resolveImport } from "./languages/registry.ts";
@@ -49,10 +50,11 @@ function findRelevantDocs(projectRoot: string, tokens: string[]): string[] {
     }
   }
 
+  const documentary=tokens.some(t=>["docs","documentation","documentacion","markdown","readme"].includes(t));
   return candidates.filter(doc => !isFixturePath(doc)).map(doc=>{
     const words = tokenizeIntent(path.posix.basename(doc, ".md"));
     return { doc, matches:words.filter(w=>tokens.includes(w)).length };
-  }).filter(row=>row.matches>0).sort((a,b)=>b.matches-a.matches || a.doc.localeCompare(b.doc)).slice(0,2).map(row=>row.doc);
+  }).filter(row=>row.matches>0 || documentary).sort((a,b)=>b.matches-a.matches || a.doc.localeCompare(b.doc)).slice(0,2).map(row=>row.doc);
 }
 
 export function testsOnly(intent: string) {
@@ -171,6 +173,7 @@ export function recommendPath(
 
   const relevantDocs = findRelevantDocs(projectRoot, [...tokens, ...matchingPatterns.flatMap((pattern) => tokenizeIntent(pattern.domain))]);
 
+  const docSections=relevantDocs.map(file=>markdownSection(projectRoot,file,tokens,tokenizeIntent));
   const suggestedPath: string[] = [];
   if (matchingPatterns.length > 0) {
     suggestedPath.push(
@@ -196,7 +199,7 @@ export function recommendPath(
     projectRoot: path.resolve(projectRoot),
     recommendedModules: scoredModules,
     matchingPatterns,
-    relevantDocs,
+    relevantDocs,docSections,
     suggestedPath,
     stalePatternsWarning
   };

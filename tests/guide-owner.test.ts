@@ -29,6 +29,11 @@ for (const [i, intent] of intents.entries()) it(`keeps the overlay owner and dis
   for (const [file, source] of Object.entries(files)) fs.writeFileSync(path.join(root,file),source);
   const top = graphGuide(intent,{projectRoot:root}).recommendedModules.slice(0,3);
   assert.ok(top.some(m=>m.file==='agents-config.ts'), 'missing caller');
+  fs.mkdirSync(path.join(root,'docs'));
+  fs.writeFileSync(path.join(root,'docs/tool-overlays.md'),'# Tool overrides\n[API](#api)\n');
+  const withDocs=graphGuide(intent,{projectRoot:root});
+  assert.deepEqual(withDocs.recommendedModules.slice(0,3).map(m=>m.file),top.map(m=>m.file));
+  assert.match(formatGuide(withDocs),/Docs: docs\/tool-overlays\.md L1-2/);
   const owner = top.find(m=>m.file==='agent-tool-overlay.ts');
   assert.ok(owner, `missing owner: ${top.map(m=>m.file)}`);
   if (i===0) {

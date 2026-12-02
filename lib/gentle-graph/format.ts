@@ -49,7 +49,7 @@ export function guidePublication(g: GuideRecommendation) {
     g.example ? "EXAMPLE: "+g.example : "",
     g.coChanged ? "CO-CHANGED: "+g.coChanged : "",
     ...g.matchingPatterns.map(p => `Reuse ${p.entry} — ${p.guidance}`),
-    field("Docs", g.relevantDocs),
+    field("Docs", g.docSections ?? g.relevantDocs),
     g.architecture ? "ARCH: " + g.architecture : "",
     field("BOUNDARIES", g.boundaries ?? []),
     g.slice ?? "",

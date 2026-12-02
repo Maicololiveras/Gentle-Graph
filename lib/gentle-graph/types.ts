@@ -141,6 +141,7 @@ export interface GuideRecommendation {
   recommendedModules: ModuleRecommendation[];
   matchingPatterns: PatternEntry[];
   relevantDocs: string[];
+  docSections?: string[];
   suggestedPath: string[];
   stalePatternsWarning: string[];
 }
