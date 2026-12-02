@@ -34,13 +34,13 @@ export async function deviceSession(cli) {
   };
 }
 
-export async function runPi(cli, args, cwd, env, log, access, probe = false, job) {
+export async function runPi(cli, args, cwd, env, log, access, probe = false, job, timeoutMs) {
   if (!access) throw Error("Missing benchmark access grant.");
   const wrapper=fileURLToPath(new URL("./abc-pi.mjs",import.meta.url));
-  return runJobChild([wrapper,cli,...args],cwd,env,log,access,probe,job);
+  return runJobChild([wrapper,cli,...args],cwd,env,log,access,probe,job,timeoutMs);
 }
 
-export async function runJobChild(args,cwd,env,log,message,probe,job) {
+export async function runJobChild(args,cwd,env,log,message,probe,job,timeoutMs=probe?90_000:0) {
   const fd = fs.openSync(log, "w");
   let attached=false;
   try {
@@ -52,7 +52,10 @@ export async function runJobChild(args,cwd,env,log,message,probe,job) {
         child.once("exit",code=>resolve(code ?? 1));
       });
       exited.catch(()=>{});
-      const timer = probe ? setTimeout(() => child.kill(), 90_000) : undefined;
+      const timer = timeoutMs ? setTimeout(() => {
+        child.kill();
+        try{fs.writeSync(fd,"\nBenchmark child exceeded "+timeoutMs+" ms\n");}catch{/* Best-effort timeout evidence. */}
+      }, timeoutMs) : undefined;
       try {
         if(job){await job.attach(child.pid);attached=true;}
         await new Promise((resolve,reject)=>child.send(message,error=>error?reject(error):resolve()));

@@ -153,9 +153,9 @@ test("Windows job releases an orphan that holds a CodeGraph worktree open",{skip
   } finally {await job.close();}
 });
 
-test("a delayed direct MCP declaration counts in B and successful same-session calls corroborate it",async()=>{
+test("B requires native bare CodeGraph; A and C reject both native and legacy CodeGraph",async()=>{
   const {checkTools,waitForLoadout}=await import("../scripts/bench-shell/abc-loadout.mjs");
-  const tool="mcp__codegraph__codegraph_explore";
+  const tool="codegraph";
   const initial={active:["read"],registered:["gentle_shell",tool],model:"openai-codex/gpt-6.2-sol",thinking:"high"};
   let polls=0;
   const ready=await waitForLoadout(()=>++polls===1?initial:{...initial,active:["read",tool]},"B",{interval:1,timeout:3000});
@@ -166,6 +166,323 @@ test("a delayed direct MCP declaration counts in B and successful same-session c
   assert(checkTools(timeout,"B",[{tool,success:true}]));
   assert(!checkTools({...timeout,thinking:"low"},"B",[{tool,success:true}]));
   assert(!checkTools(ready,"A"));
+  const base={...initial,registered:["gentle_shell"]};
+  const graph=["graph_guide","graph_inspect","graph_impact","graph_register_pattern"];
+  const gentleGraph={...base,active:["read","graph_guide"],registered:[...base.registered,...graph]};
+  assert(checkTools(base,"A"));
+  assert(checkTools(gentleGraph,"C"));
+  for(const legacy of ["mcp__codegraph__codegraph_explore","codegraph_explore"]){
+    const wrong={...initial,active:[legacy],registered:[...base.registered,legacy]};
+    assert(!checkTools(wrong,"B",[{tool:legacy,success:true}]));
+  }
+  for(const leaked of [tool,"mcp__codegraph__codegraph_explore","codegraph_explore"]){
+    assert(!checkTools({...base,registered:[...base.registered,leaked]},"A"));
+    assert(!checkTools({...gentleGraph,registered:[...gentleGraph.registered,leaked]},"C"));
+  }
+});
+
+test("ABC gives only B the pinned package and scopes all agent homes and package manager state",async()=>{
+  const {armSettings,armEnvironment}=await import("../scripts/bench-shell/abc.mjs");
+  const root=path.resolve(os.tmpdir(),"abc-arm-fixture");
+  const cwd=path.join(root,"host"),engine=path.join(root,"graph"),piCodegraph=path.join(root,"pi-codegraph");
+  const binDir=path.join(root,"local","node_modules",".bin");
+  for(const profile of ["default","multilayer","delegated"]){
+    for(const arm of ["A","B","C"]){
+      const home=path.join(root,profile,arm),agent=path.join(home,".pi","agent");
+      assert.deepEqual(armSettings({cwd,engine,piCodegraph,profile,arm}),{
+        packages:[cwd,...(arm==="B"?[piCodegraph]:arm==="C" && profile==="delegated"?[engine]:[])]
+      });
+      const inherited={Path:"ambient-path",SystemRoot:"windows-root",HOME:"ambient-home",GENTLE_SHELL_HOME:"ambient-shell",
+        npm_config_prefix:"ambient-prefix",NODE_OPTIONS:"ambient-node-options",NODE_PATH:"ambient-modules",NODE_V8_COVERAGE:"ambient-coverage",
+        GENTLE_PI_AGENTS_CHILD:"1",GENTLE_ABC_CONTROL_ROLE:"worker",GENTLE_ABC_KEEP_HOST_IPC:"1",CODEGRAPH_DIR:"ambient-db",
+        GIT_DIR:"ambient-repo",TEMP:"ambient-temp",TMP:"ambient-tmp",NODE_EXTRA_CA_CERTS:"fixture-ca.pem",
+        NODE_USE_SYSTEM_CA:"1",NODE_USE_ENV_PROXY:"1",HTTP_PROXY:"fixture-http",HTTPS_PROXY:"fixture-https",NO_PROXY:"fixture-exclusion"};
+      const env=armEnvironment({cwd,home,agent,profile,arm,folder:root,binDir,cleanupCheck:true,inherited});
+      for(const name of ["NODE_OPTIONS","NODE_PATH","NODE_V8_COVERAGE","GENTLE_PI_AGENTS_CHILD","GENTLE_ABC_CONTROL_ROLE",
+        "GENTLE_ABC_KEEP_HOST_IPC","CODEGRAPH_DIR","GIT_DIR","NODE_EXTRA_CA_CERTS","NODE_USE_SYSTEM_CA","NODE_USE_ENV_PROXY","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"])
+        assert.equal(env[name],undefined,name);
+      assert.equal(env.SystemRoot,"windows-root");
+      assert.equal(env.GENTLE_PI_ORCHESTRATOR_MODE,profile==="delegated"?"full-delegation":undefined);
+      assert.equal(env.TEMP,path.join(home,"tmp"));
+      assert.equal(env.TMP,env.TEMP);
+      for(const name of ["PI_CODING_AGENT_DIR","GENTLE_PI_AGENT_HOME","GENTLE_SHELL_HOME"])assert.equal(env[name],agent);
+      assert.equal(env.HOME,home);
+      assert.equal(env.PI_OFFLINE,"1");
+      assert.equal(env.npm_config_prefix,undefined);
+      assert.equal(env.NPM_CONFIG_PREFIX,path.join(home,"npm"));
+      assert.equal(env.PATH,arm==="B"?[binDir,"ambient-path"].join(path.delimiter):"ambient-path");
+      assert.deepEqual(Object.keys(env).filter(k=>k.toUpperCase()==="PATH"),["PATH"]);
+    }
+  }
+});
+
+test("pinned competitor rejects Git index flags that hide content from checkout validation",async t=>{
+  const {execFileSync}=await import("node:child_process");
+  const {assertVisibleTrackedFiles}=await import("../scripts/bench-shell/abc-codegraph.mjs");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"abc-competitor-index-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync("git",["-C",root,...args],{windowsHide:true,stdio:"ignore"});
+  git("init","-q");
+  const file="file.ts";
+  fs.writeFileSync(path.join(root,file),"// tracked CodeGraph fixture\n");
+  git("add",file);
+  const invalid=path.join(root,"invalid-fixture");
+  assertVisibleTrackedFiles(root,{...process.env,GIT_DIR:invalid,GIT_WORK_TREE:invalid,GIT_INDEX_FILE:invalid});
+  for(const flag of ["assume-unchanged","skip-worktree"]){
+    git("update-index","--"+flag,file);
+    assert.throws(()=>assertVisibleTrackedFiles(root),/tracked files hidden by Git index flags/);
+    git("update-index","--no-"+flag,file);
+  }
+});
+
+test("B rejects replacement checkout content and snapshots the original pinned blobs",async t=>{
+  const {execFileSync}=await import("node:child_process");
+  const {resolvePiCodegraph,piCodegraphPin,platformEnvironment}=await import("../scripts/bench-shell/abc-codegraph.mjs");
+  const temp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),"abc-package-pin-")));
+  const root=path.join(temp,"repo"),snapshot=path.join(temp,"snapshot"),file=path.join(root,"extension.ts");
+  const saved=piCodegraphPin.sha;
+  t.after(()=>{piCodegraphPin.sha=saved;fs.rmSync(temp,{recursive:true,force:true});});
+  const env={...platformEnvironment(),GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null",GIT_CEILING_DIRECTORIES:temp};
+  execFileSync("git",["init","-q","--template=",root],{env});
+  const git=(...args)=>execFileSync("git",["-C",root,"-c","core.autocrlf=input",
+    "-c","user.name=Test","-c","user.email=test@example.invalid",...args],{env,encoding:"utf8"}).trim();
+  fs.writeFileSync(path.join(root,"package.json"),JSON.stringify({version:piCodegraphPin.version}));
+  const pinned=Buffer.from("// pinned source\n");
+  fs.writeFileSync(file,pinned);
+  git("add",".");
+  piCodegraphPin.sha=git("commit-tree",git("write-tree"),"-m","original");
+  git("update-ref","HEAD",piCodegraphPin.sha);
+  fs.writeFileSync(file,"// replacement source\n");
+  git("add","extension.ts");
+  git("replace",piCodegraphPin.sha,git("commit-tree",git("write-tree"),"-m","replacement"));
+  assert.equal(git("status","--porcelain"),"");
+  assert.throws(()=>resolvePiCodegraph(root,snapshot),/modified or extra files/);
+  assert(!fs.existsSync(snapshot));
+  fs.writeFileSync(file,pinned);
+  git("add","extension.ts");
+  const hook=path.join(root,".git","hooks","post-index-change"),marker=path.join(root,".git","abc-hook-marker");
+  fs.mkdirSync(path.dirname(hook),{recursive:true});
+  fs.writeFileSync(hook,"#!/bin/sh\n: > .git/abc-hook-marker\n",{mode:0o755});
+  fs.utimesSync(file,new Date(2000,0,1),new Date(2000,0,1));
+  const index=path.join(root,".git","index"),before=fs.readFileSync(index);
+  assert.equal(resolvePiCodegraph(root,snapshot),fs.realpathSync.native(root));
+  assert.equal(fs.existsSync(marker),false);
+  assert.deepEqual(fs.readFileSync(index),before);
+  fs.writeFileSync(file,"// post-validation edit\n");
+  assert.deepEqual(fs.readFileSync(path.join(snapshot,"extension.ts")),pinned);
+
+  const {deflateSync}=await import("node:zlib");
+  fs.writeFileSync(file,pinned);
+  const remote=path.join(temp,"fixture-remote.git");
+  git("clone","--bare","--no-hardlinks","-q",root,remote);
+  const corrupt=(type,oid)=>{
+    const loose=path.join(root,".git","objects",oid.slice(0,2),oid.slice(2));
+    const previous=fs.readFileSync(loose), header=Buffer.from(`${type} 0\0`);
+    fs.chmodSync(loose,0o600);
+    fs.writeFileSync(loose,deflateSync(header));
+    return ()=>fs.writeFileSync(loose,previous);
+  };
+  const unrelated=path.join(temp,"unrelated.txt");
+  fs.writeFileSync(unrelated,"unreachable object\n");
+  corrupt("blob",git("hash-object","-w",unrelated));
+  const valid=path.join(temp,"valid-with-unrelated-corruption");
+  assert.equal(resolvePiCodegraph(root,valid),fs.realpathSync.native(root));
+  assert.deepEqual(fs.readFileSync(path.join(valid,"extension.ts")),pinned);
+
+  const rejected=path.join(temp,"rejected-snapshot");
+  const objects=[["commit",piCodegraphPin.sha],["tree",git("write-tree")],["blob",git("rev-parse",":extension.ts")]];
+  for(const [type,oid] of objects){
+    const restore=corrupt(type,oid);
+    try{
+      assert.throws(()=>resolvePiCodegraph(root,rejected),/pi-codegraph object integrity check failed/,type);
+      assert(!fs.existsSync(rejected),type);
+    }finally{restore();}
+  }
+  git("config","remote.origin.url",remote);
+  git("config","remote.origin.promisor","true");
+  const missing=objects[2][1],loose=path.join(root,".git","objects",missing.slice(0,2),missing.slice(2));
+  fs.unlinkSync(loose);
+  assert.throws(()=>resolvePiCodegraph(root,rejected),/pi-codegraph object integrity check failed for blob/);
+  assert(!fs.existsSync(rejected));
+  assert(!fs.existsSync(loose));
+  assert(!fs.existsSync(path.join(root,".git","objects","pack")) ||
+    fs.readdirSync(path.join(root,".git","objects","pack")).length===0,"did not retrieve the missing object");
+});
+
+test("ABC rejects a legacy preparation command before setup",async()=>{
+  const {spawnSync}=await import("node:child_process");
+  const p=spawnSync(process.execPath,["scripts/bench-gentle-shell.mjs","--abc","--cleanup-check"],{
+    encoding:"utf8",env:{SystemRoot:process.env.SystemRoot,CODEGRAPH_PREPARE_ARGV:'["custom-init"]',
+      GENTLE_ABC_PI_CODEGRAPH:"fixture-checkout",GENTLE_ABC_CODEGRAPH_PREFIX:"fixture-prefix"}
+  });
+  assert.equal(p.status,1);
+  assert.equal(p.stdout,"");
+  assert.match(p.stderr,/Error: Unset CODEGRAPH_PREPARE_ARGV; ABC initializes CodeGraph from GENTLE_ABC_CODEGRAPH_PREFIX\./);
+});
+
+test("ABC rejects a legacy MCP configuration before setup",async()=>{
+  const {spawnSync}=await import("node:child_process");
+  const p=spawnSync(process.execPath,["scripts/bench-gentle-shell.mjs","--abc","--cleanup-check"],{
+    encoding:"utf8",env:{SystemRoot:process.env.SystemRoot,GENTLE_ABC_MCP_CONFIG:"fixture-mcp.json",
+      GENTLE_ABC_PI_CODEGRAPH:"fixture-checkout",GENTLE_ABC_CODEGRAPH_PREFIX:"fixture-prefix"}
+  });
+  assert.equal(p.status,1);
+  assert.equal(p.stdout,"");
+  assert.match(p.stderr,/Error: Unset GENTLE_ABC_MCP_CONFIG; ABC loads the pinned native pi-codegraph package in arm B\./);
+});
+
+test("timed-out child is terminated and its job released even when writing the timeout log fails",async t=>{
+  const {runJobChild}=await import("../scripts/bench-shell/abc-auth.mjs");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"abc-timeout-")),log=path.join(root,"probe.log");
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const write=fs.writeSync,jobEvents=[];
+  let writes=0;
+  t.mock.method(fs,"writeSync",(...args)=>{
+    if(typeof args[1]==="string" && args[1].includes("Benchmark child exceeded")){writes++;throw Error("fixture ENOSPC");}
+    return write(...args);
+  });
+  const job={attach:()=>jobEvents.push("attach"),release:()=>jobEvents.push("release")};
+  assert.equal(await runJobChild(["-e","setTimeout(()=>process.exit(0),1000)"],root,{},log,"start",true,job,150),1);
+  assert.deepEqual(jobEvents,["attach","release"]);
+  assert.equal(writes,1);
+});
+
+test("delegated child loadout requires native callable CodeGraph only in B",async()=>{
+  const {checkChildCodegraph}=await import("../scripts/bench-shell/delegated/control.mjs");
+  assert.doesNotThrow(()=>checkChildCodegraph({active:[],callable:["codegraph"]},"B"));
+  assert.throws(()=>checkChildCodegraph({active:["codegraph"],callable:["mcp__codegraph__codegraph_explore"]},"B"),/native callable codegraph/);
+  for(const arm of ["A","C"]){
+    assert.doesNotThrow(()=>checkChildCodegraph({active:["read"],callable:["read"]},arm));
+    assert.throws(()=>checkChildCodegraph({active:[],callable:["codegraph"]},arm),/Unexpected CodeGraph/);
+  }
+});
+
+test("zero-model evidence records the exact pi-codegraph pin in both formats",t=>{
+  const out=fs.mkdtempSync(path.join(os.tmpdir(),"gg-abc-pinned-report-"));
+  t.after(()=>fs.rmSync(out,{recursive:true,force:true}));
+  const pin={sha:"fbe9124d22a8b06aceada65792561e66d18acdf2",version:"0.1.0"};
+  reportABC({out,orders:["ABC"],rows:[],preflight:"passed",probeOnlyCredentials:true,preflightCount:3,piCodegraph:pin});
+  const summary=JSON.parse(fs.readFileSync(path.join(out,"summary.json"),"utf8"));
+  assert.deepEqual(summary.piCodegraph,pin);
+  assert.deepEqual(summary.rows,[]);
+  const markdown=fs.readFileSync(path.join(out,"informe-abc.md"),"utf8");
+  assert.match(markdown,/pi-codegraph[^\n]*0\.1\.0[^\n]*fbe9124d22a8b06aceada65792561e66d18acdf2/);
+  assert.match(markdown,/0 model sessions/);
+});
+
+test("CodeGraph preflight prepares a nonempty local index through the pinned Node launcher",async t=>{
+  const {prepareCodegraphIndex}=await import("../scripts/bench-shell/abc-codegraph.mjs");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"abc-codegraph-index-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const entry=path.join(root,"npm-shim.js"),dir=path.join(root,".codegraph");
+  const expected=[process.execPath,entry,"init","--yes","--local-only"];
+  await assert.rejects(async()=>prepareCodegraphIndex({entry},root,async()=>1),/CodeGraph initialization failed/);
+  await assert.rejects(async()=>prepareCodegraphIndex({entry},root,async()=>0),/nonempty CodeGraph index/);
+  const setupArgv=await prepareCodegraphIndex({entry},root,async argv=>{
+    assert.deepEqual(argv,expected);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir,"codegraph.db"),"fixture");
+    return 0;
+  });
+  assert.deepEqual(setupArgv,expected);
+  const {savePreflight}=await import("../scripts/bench-shell/abc.mjs");
+  for(const arm of ["A","B","C"]){
+    const evidence={arm,packages:[root],cleanTypecheck:0};
+    savePreflight(root,evidence,arm==="B"?setupArgv:undefined);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,"preflight.json"),"utf8")),
+      {...evidence,setupArgv:arm==="B"?expected:null});
+  }
+});
+
+test("a Windows short-path alias and the long root identify the same daemon",async t=>{
+  const {createHash}=await import("node:crypto");
+  const {canonicalPath,observeDaemon,waitForDaemonExit}=await import("../scripts/bench-shell/abc-codegraph.mjs");
+  const scratch=fs.mkdtempSync(path.join(os.tmpdir(),"abc-short-path-"));
+  t.after(()=>fs.rmSync(scratch,{recursive:true,force:true}));
+  let alias=path.join(scratch,"runneradmin fixture");
+  fs.mkdirSync(alias);
+  const root=fs.realpathSync.native(alias);
+  if(alias.toLowerCase()===root.toLowerCase()){
+    alias=path.join(scratch,"RUNNER~1");
+    // If the volume did not generate this short name, exercise a directory alias instead.
+    if(!fs.existsSync(alias))fs.symlinkSync(root,alias,process.platform==="win32"?"junction":"dir");
+    else t.diagnostic("Using the real NTFS short name RUNNER~1");
+  }
+  assert.equal(fs.realpathSync.native(alias),root);
+  const missing=path.join(root,"missing");
+  assert.equal(canonicalPath(missing),path.resolve(missing));
+  const home=path.join(root,"home"),registry=path.join(home,".codegraph","daemons");
+  const key=createHash("sha256").update(process.platform==="win32"?root.toLowerCase():root).digest("hex").slice(0,16);
+  const record={root:alias,pid:100,version:"1.6.4",socketPath:"fixture",startedAt:1};
+  fs.mkdirSync(registry,{recursive:true});
+  fs.writeFileSync(path.join(registry,key+".json"),JSON.stringify(record));
+  assert.deepEqual(await observeDaemon(alias,home,{timeout:0,isAlive:()=>true}),{...record,root});
+  assert.deepEqual(await waitForDaemonExit(root,home,record,{timeout:0,isAlive:()=>false}),{gone:true,pids:[100],livePids:[]});
+});
+
+test("daemon evidence binds the live registry record to B and checks both witnessed and newly discovered PIDs after release",async t=>{
+  const {createHash}=await import("node:crypto");
+  const {codegraphReleaseGuard,observeDaemon,waitForDaemonExit}=await import("../scripts/bench-shell/abc-codegraph.mjs");
+  const temp=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),"abc-daemon-evidence-")));
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true}));
+  const root=path.join(temp,"Arm-B"),home=path.join(temp,"home-b");
+  const registry=path.join(home,".codegraph","daemons"),index=path.join(root,".codegraph");
+  const canonical=process.platform==="win32"?root.toLowerCase():root;
+  const key=createHash("sha256").update(canonical).digest("hex").slice(0,16);
+  const registryFile=path.join(registry,key+".json"),lockFile=path.join(index,"daemon.pid");
+  fs.mkdirSync(registry,{recursive:true});
+  fs.mkdirSync(index,{recursive:true});
+  const record={pid:100,version:"1.6.4",socketPath:"codegraph-test",startedAt:1};
+  const live=new Set([100,101,102]);
+  const options={timeout:0,isAlive:pid=>live.has(pid)};
+  const write=(file,data)=>fs.writeFileSync(file,JSON.stringify(data));
+  write(registryFile,{...record,root:path.join(temp,"unrelated")});
+  write(lockFile,record);
+  await assert.rejects(observeDaemon(root,home,options),/matching live CodeGraph registry record/);
+  write(registryFile,{...record,root});
+  live.delete(100);
+  await assert.rejects(observeDaemon(root,home,options),/matching live CodeGraph registry record/);
+  live.add(100);
+  const witness=await observeDaemon(root,home,options);
+  assert.deepEqual(witness,{...record,root});
+  // Registry may be removed or replaced at shutdown. The previous witness still matters.
+  write(registryFile,{...record,root:path.join(temp,"unrelated"),pid:102});
+  write(lockFile,{...record,pid:101});
+  assert.deepEqual(await waitForDaemonExit(root,home,witness,options),{gone:false,pids:[100,101],livePids:[100,101]});
+  live.delete(100);
+  assert.deepEqual(await waitForDaemonExit(root,home,witness,options),{gone:false,pids:[100,101],livePids:[101]});
+  live.delete(101);
+  assert.deepEqual(await waitForDaemonExit(root,home,witness,options),{gone:true,pids:[100,101],livePids:[]});
+  assert(live.has(102),"unrelated PID is never stopped");
+  write(registryFile,{...record,root,pid:103});
+  live.add(103);
+  assert.deepEqual(await waitForDaemonExit(root,home,witness,options),{gone:false,pids:[100,103,101],livePids:[103]});
+
+  // Unreadable root-bound cleanup data fails closed and keeps probe error evidence.
+  fs.writeFileSync(lockFile,"{");
+  const guard=codegraphReleaseGuard({cwd:root,home,folder:temp});
+  await assert.rejects(guard("preflight",async()=>{throw Error("fixture Pi failure");}),/codegraph-daemon\.json.*fixture Pi failure/);
+  const evidence=JSON.parse(fs.readFileSync(path.join(temp,"codegraph-daemon.json"),"utf8"));
+  assert.equal(evidence.root,root);
+  assert.equal(evidence.checks[0].gone,false);
+  assert.equal(evidence.checks[0].runError,"Error: fixture Pi failure");
+
+  const observation=path.join(temp,"codegraph-daemon-observed.json");
+  write(lockFile,witness);write(registryFile,witness);write(observation,{record:witness});
+  t.mock.method(process,"kill",(pid,signal)=>{
+    assert.equal(signal,0);
+    if(!live.has(pid))throw Object.assign(Error("fixture exited"),{code:"ESRCH"});
+    return true;
+  });
+  const released=codegraphReleaseGuard({cwd:root,home,folder:temp});
+  assert.equal(await released("preflight",async()=>0,{expectWitness:true}),0);
+  live.add(witness.pid); // Unrelated process reuses the released PID.
+  assert.equal(await released("role",async()=>0),0);
+  const report=JSON.parse(fs.readFileSync(path.join(temp,"codegraph-daemon.json"),"utf8"));
+  assert.deepEqual(report.observed,witness);
+  assert.deepEqual(report.checks.map(({gone,pids})=>[gone,pids]),[[true,[100]],[true,[]]]);
+  write(registryFile,{...witness,startedAt:2});
+  await assert.rejects(released("measured",async()=>0),/daemon still live.*100/);
 });
 
 test("profile contracts keep default assets identical and select a separate multilayer acceptance suite",async()=>{
@@ -217,7 +534,20 @@ test("delegated archives child evidence and persists the measured arm",async t=>
   const env={...process.env,PI_CODING_AGENT_DIR:agent};
   const arm={r:1,arm:"A",cwd,folder,sessions,env,cgDir:path.join(cwd,".codegraph")};
   const readJSON=file=>JSON.parse(fs.readFileSync(file,"utf8"));
-  await runMeasuredArm(arm,{profile:"delegated",manifest,modules,verifier,retained:new Set()},async ()=>{
+  const proxy={NODE_USE_ENV_PROXY:"1",HTTP_PROXY:"http://proxy.test:8080",HTTPS_PROXY:"http://proxy.test:8443",NO_PROXY:"localhost"};
+  const inherited={node_extra_ca_certs:"fixture-ca.pem",node_use_system_ca:"1",NODE_OPTIONS:"fixture-hook",...proxy};
+  for(const name of Object.keys(proxy))delete env[name];
+  delete env.NODE_EXTRA_CA_CERTS;
+  delete env.NODE_USE_SYSTEM_CA;
+  delete env.NODE_OPTIONS;
+  delete env.node_extra_ca_certs;
+  await runMeasuredArm(arm,{profile:"delegated",manifest,modules,verifier,retained:new Set(),inherited},async ({env:piEnv})=>{
+    assert.equal(piEnv.NODE_EXTRA_CA_CERTS,"fixture-ca.pem");
+    assert.equal(piEnv.NODE_USE_SYSTEM_CA,"1");
+    assert.equal(env.NODE_USE_SYSTEM_CA,undefined);
+    for(const [name,value] of Object.entries(proxy))assert.equal(piEnv[name],value,name);
+    assert.equal(piEnv.NODE_OPTIONS,undefined);
+    assert.equal(env.NODE_EXTRA_CA_CERTS,undefined);
     const child=path.join(agent,"gentle-agents");
     for(const dir of ["tasks","sessions"]) fs.mkdirSync(path.join(child,dir),{recursive:true});
     fs.writeFileSync(path.join(child,"tasks","worker.json"),JSON.stringify({role:"worker"}));

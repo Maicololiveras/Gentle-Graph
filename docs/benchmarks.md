@@ -49,30 +49,32 @@ To add CodeGraph to this generic comparator, set `CODEGRAPH_PI_EXTENSION` to its
 
 ## Windows A/B/C experiment
 
-Run the nine-session launcher from the Gentle Graph checkout. The launcher pins both repositories by commit, independently of its own revision.
+Run the nine-session launcher from the Gentle Graph checkout. The launcher pins the host, graph engine, and arm B’s Pi package by commit, independently of its own revision.
 
 | Arm | Configuration |
 | --- | --- |
 | A | Gentle Shell at `c9b59eab57a56224c76b99e1caa9bb94cb113dc8` |
-| B | Same host plus CodeGraph over stdio MCP with direct exposure |
-| C | Same host plus Gentle Graph at `a691e390304e5860914f478ba59a160bb79cb211` |
+| B | Same host plus [`carolitascl/pi-codegraph`](https://github.com/carolitascl/pi-codegraph) 0.1.0 (`fbe9124d22a8b06aceada65792561e66d18acdf2`), exposing the native `codegraph` tool |
+| C | Same host plus Gentle Graph at `1c6dbb521d59a8ed140f8b1159259f3cbabdd813` |
 
-Use Windows, Node 24, Git, TypeScript 5.9.3, Pi 1.6.0 and CodeGraph 1.6.4 on PATH. Both Git clones must contain the pinned commits. The launcher uses the host's installed modules by default. Set `GENTLE_ABC_MODULES` to an alternate modules directory if necessary. If the host supplies a different Pi version, set `GENTLE_ABC_PI_PACKAGE` to the isolated 1.6.0 **package directory containing package.json**.
+Use Windows, Node 24, Git, TypeScript 5.9.3 and Pi 1.6.0. The host and engine clones must contain their pinned commits. The launcher uses the host's installed modules by default; `GENTLE_ABC_MODULES` overrides that location. If the host supplies a different Pi version, set `GENTLE_ABC_PI_PACKAGE` to the isolated 1.6.0 **package directory containing package.json**.
 
-Configure a working `mcpServers.codegraph` stdio entry in Pi's `mcp.json` or point `GENTLE_ABC_MCP_CONFIG` at that file. Only B gets this server. Its working directory is B's worktree. Use `{worktree}` in arguments requiring an explicit repository path. Optional `CODEGRAPH_PREPARE_ARGV` runs before the session. On Windows use a native executable or invoke a script through Node.
+Point `GENTLE_ABC_PI_CODEGRAPH` to a clean checkout of the exact arm B commit above, and `GENTLE_ABC_CODEGRAPH_PREFIX` to a disposable local npm prefix containing `@colbymchenry/codegraph@1.6.4`. Install the CLI there with `npm install --prefix <prefix> @colbymchenry/codegraph@1.6.4`, not globally. The launcher puts its `node_modules/.bin` first on B's PATH, verifies the resolved shim and version, and prepares a local index only in B before opening Pi. Each arm gets a fresh subprocess environment with its own temp directory; `GENTLE_PI_AGENT_HOME`, `PI_CODING_AGENT_DIR`, and `GENTLE_SHELL_HOME` all point to its temporary agent directory. The launcher does not load ambient MCP or Node startup settings. B disables CodeGraph updates and telemetry, and uses an isolated npm cache.
+
+B verifies the pinned Git commit and the trees and blobs used for the disposable snapshot. Missing objects fail locally: this check does not use Git transports, inspect unrelated objects, or load files from the source checkout. Unset `GENTLE_ABC_MCP_CONFIG` and `CODEGRAPH_PREPARE_ARGV` for ABC: B now uses the native Pi package and pinned CLI initializer. The generic comparator still accepts `CODEGRAPH_PREPARE_ARGV`. For measured Pi sessions, ABC forwards Node CA settings (`NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`) and proxy settings (`NODE_USE_ENV_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`). Offline probes do not inherit them.
 
 ```powershell
 node scripts/bench-gentle-shell.mjs --abc "C:\repos\gentle-shell"
 ```
 
-Authorize the device code in your browser when prompted. The launcher uses a dedicated in-memory OAuth session. All nine worktrees and Pi homes undergo a clean typecheck and an RPC model/tool check before the first prompt. Append `--preflight-only` if you only want those checks. Use `--cleanup-check` to exercise the same nine RPC loadouts and cleanup with a synthetic in-memory credential. This mode skips device authorization, sends no model prompts and does not verify provider access. Each invocation starts a new run. Select `--profile default` for the original overlay task or `--profile multilayer` for the Desktop RPC task. Run each paid profile once for 18 independent sessions in total. Use the same launcher revision for both profiles.
+Authorize the device code in your browser when prompted. The launcher uses a dedicated in-memory OAuth session. All nine worktrees and Pi homes undergo a clean typecheck and an RPC model/tool check before the first prompt. Append `--preflight-only` if you only want those checks. Use `--cleanup-check` to exercise the same nine RPC loadouts and cleanup with a synthetic in-memory credential. This mode skips device authorization, sends no model prompts and does not verify provider access. Each invocation starts a new run. Select `--profile default` for the original overlay task, `--profile multilayer` for the Desktop RPC task, or `--profile delegated` to include subagent routing checks. Run `--cleanup-check` for each profile before considering any paid run.
 
 The launcher uses `openai-codex/gpt-6.2-sol` with high reasoning and the selected task in orders ABC, BCA and CAB. It runs the pinned verifier and TypeScript separately. It retains verification failures and computes totals over rounds where all three arms were valid. A missing first edit is recorded as unavailable. Nested tool calls use Pi's parent call IDs.
 
-Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-a691e39-c9b59ea`. Each run has its own evidence directory. Read `summary.json` and `informe-abc.md` alongside per-arm transcripts, patches and verification logs. Savings are `100 × (reference − C) / reference`; positive values mean C used less. A preflight failure produces no comparable rounds.
+Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-1c6dbb5-c9b59ea`, or set `GENTLE_ABC_OUTPUT_DIR` to a separate evidence parent directory (for example, under your system temp directory for offline verification). Each run has its own evidence directory. Both reports record the `pi-codegraph` pin even when zero model sessions run. For every B arm, `codegraph-daemon.json` records the live 1.6.4 daemon witnessed in that arm's isolated home registry while Pi is running. After releasing the arm's Windows job, the launcher checks both the witnessed PID and any PID recorded for that exact worktree, and requires all of them to be gone before continuing. It does not stop unrelated daemons or read an ambient daemon registry. A and C must remain free of CodeGraph tools and `.codegraph` indexes. Read `summary.json` and `informe-abc.md` alongside per-arm transcripts, patches and verification logs. Savings are `100 × (reference − C) / reference`; positive values mean C used less. A preflight failure produces no comparable rounds.
 
 [Project overview](../README.md) · [Contributor checks](../CONTRIBUTING.md)
 
 In `guideReplay`, `usedRange` means the next read overlaps a suggested range in the same file. `exactRange` requires both boundaries to match; `requestedLines` is the requested limit (null if absent), not the number of lines returned.
 
-Only `--profile delegated` sets `GENTLE_PI_ORCHESTRATOR_MODE=full-delegation` for the parent in all three arms. Other profiles keep the inherited environment.
+Only `--profile delegated` sets `GENTLE_PI_ORCHESTRATOR_MODE=full-delegation` for the parent in all three arms. The other profiles leave that setting unset in their isolated environments.
