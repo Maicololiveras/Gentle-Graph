@@ -4,7 +4,15 @@
 
 Gentle Graph gives Gentle Shell agents a code map for each Git worktree. Ask where a feature belongs, open the exact lines of an existing implementation, or trace a symbol to its callers and related tests. The index updates on demand. The engine has no declared npm dependencies and runs without a separate indexing service.
 
-## Quick start
+## Install in Gentle Shell
+
+```sh
+gentle-shell install git:github.com/Maicololiveras/Gentle-Graph
+```
+
+See the [Gentle Shell setup and verification guide](docs/gentle-graph-integration.md) for subagent configuration and the expected tools.
+
+## Try the standalone engine
 
 With Git and Node.js 24 or later, run this command from the repository root. The standalone engine works before you install the Pi extension.
 
@@ -14,7 +22,6 @@ node --input-type=module -e "import { graphInspect } from './lib/gentle-graph/in
 
 This command inspects the current checkout. To inspect another project, pass `{ projectRoot: '/path/to/project' }` as the second argument.
 
-- [Install in Gentle Shell, configure subagents and verify a session](docs/gentle-graph-integration.md)
 - [Run benchmarks, replay a saved pair and interpret results](docs/benchmarks.md)
 - [Compare CodeGraph and Gentle Graph for Gentle Shell](docs/codegraph-comparison.md)
 - [Contribute a language adapter and run CI checks](CONTRIBUTING.md)
