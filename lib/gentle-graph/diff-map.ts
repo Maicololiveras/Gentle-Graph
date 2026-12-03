@@ -67,50 +67,69 @@ function patchRanges(root:string,file:string,lines:string[],reasons:Set<string>,
 const display=(text:string)=>text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu,c=>`\\u{${c.codePointAt(0)!.toString(16)}}`);
 const label=(s:CodeSymbol)=>`${display(s.file)}#${display(s.name)} L${s.line}-${s.endLine}`;
 
-// Bind one already-bounded test source, without loading its imports or a
-// project program. A property call or a shadowed name is not import evidence.
-function jsTests(root:string,file:string,body:string,target:CodeSymbol,paths:Set<string>):Range[]{
+// Bind one bounded source without loading imports or a project program.
+function jsEvidence(root:string,file:string,body:string,paths:Set<string>){
   const ts=workspaceCompiler(root) as typeof TS|undefined;
-  if(!ts)return [];
+  if(!ts)return;
   const sf=ts.createSourceFile(file,body,ts.ScriptTarget.Latest,true);
   const options:TS.CompilerOptions={allowJs:true,noLib:true,noResolve:true,types:[]};
   const program=ts.createProgram([file],options,{...ts.createCompilerHost(options),
     getSourceFile:name=>name===file?sf:undefined,fileExists:()=>false,readFile:()=>undefined});
   const checker=program.getTypeChecker();
-  const bindings=new Set<TS.Symbol>();
-  for(const statement of sf.statements){
-    if(!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
-      resolveImport(file,statement.moduleSpecifier.text,paths,root)!==target.file)continue;
-    const clause=statement.importClause, named=clause?.namedBindings;
-    if(clause?.isTypeOnly || !named || !ts.isNamedImports(named))continue;
-    for(const element of named.elements){
-      if(element.isTypeOnly || (element.propertyName??element.name).text!==target.name)continue;
-      const binding=checker.getSymbolAtLocation(element.name);
-      if(binding)bindings.add(binding);
+  const line=(offset:number)=>sf.getLineAndCharacterOfPosition(offset).line+1;
+  function binding(name:TS.Identifier,typeOnlyAllowed=false){
+    const declarations=checker.getSymbolAtLocation(name)?.declarations;
+    if(declarations?.length!==1)return;
+    const d=declarations[0];
+    if(ts!.isImportSpecifier(d)){
+      const clause=d.parent.parent, spec=clause.parent.moduleSpecifier;
+      if((!typeOnlyAllowed && (d.isTypeOnly || clause.isTypeOnly)) || !ts!.isStringLiteral(spec))return;
+      return {file:resolveImport(file,spec.text,paths,root),name:(d.propertyName??d.name).text,line:undefined};
     }
+    if(ts!.isFunctionDeclaration(d) || ts!.isVariableDeclaration(d) || ts!.isClassDeclaration(d) ||
+        ts!.isInterfaceDeclaration(d) || ts!.isTypeAliasDeclaration(d))
+      return {file,name:name.text,line:line(d.getStart(sf))};
   }
-  if(!bindings.size)return [];
-  function usesBinding(node:TS.Node):true|undefined {
-    // A definition inside a test does not prove a call from the test body.
+  function usesBinding(node:TS.Node,target:CodeSymbol):true|undefined {
     if(ts!.isFunctionLike(node) || ts!.isClassLike(node))return;
     if(ts!.isCallExpression(node) && ts!.isIdentifier(node.expression)){
-      const binding=checker.getSymbolAtLocation(node.expression);
-      if(binding && bindings.has(binding))return true;
+      const ref=binding(node.expression);
+      if(ref?.file===target.file && ref.name===target.name && (ref.line===undefined || ref.line===target.line))return true;
     }
-    return ts!.forEachChild(node,usesBinding);
+    return ts!.forEachChild(node,child=>usesBinding(child,target));
   }
-  const ranges:Range[]=[];
-  const line=(offset:number)=>sf.getLineAndCharacterOfPosition(offset).line+1;
-  function visit(node:TS.Node){
-    if(ts!.isCallExpression(node) && ts!.isIdentifier(node.expression) && /^(it|test)$/.test(node.expression.text)){
+  function tests(target:CodeSymbol):Range[]{
+    // Do not discover registrations by descending into unproven helpers.
+    const ranges:Range[]=[];
+    for(const stmt of sf.statements){
+      if(!ts!.isExpressionStatement(stmt))continue;
+      const node=stmt.expression;
+      if(!ts!.isCallExpression(node) || !ts!.isIdentifier(node.expression) || !/^(it|test)$/.test(node.expression.text))continue;
       const callback=node.arguments.find(arg=>ts!.isArrowFunction(arg)||ts!.isFunctionExpression(arg));
-      if(callback && ts!.isBlock(callback.body) && usesBinding(callback.body))
+      if(callback && ts!.isBlock(callback.body) && usesBinding(callback.body,target))
         ranges.push([line(node.getStart(sf)),line(node.end-1)]);
     }
-    ts!.forEachChild(node,visit);
+    return ranges;
   }
-  visit(sf);
-  return ranges;
+  function calls(caller:CodeSymbol,target:CodeSymbol):boolean {
+    const name=symbolNames(caller.name).at(-1);
+    function visit(node:TS.Node):true|undefined {
+      if((ts!.isFunctionDeclaration(node)||ts!.isMethodDeclaration(node)) && node.name?.getText(sf)===name &&
+         line(node.getStart(sf))===caller.line && node.body)return usesBinding(node.body,target);
+      return ts!.forEachChild(node,visit);
+    }
+    return !!visit(sf);
+  }
+  function contracts(owner:CodeSymbol){
+    const cls=sf.statements.find(node=>ts!.isClassDeclaration(node) && node.name?.text===owner.name && line(node.getStart(sf))===owner.line);
+    if(!cls || !ts!.isClassDeclaration(cls))return [];
+    return (cls.heritageClauses??[]).flatMap(clause=>clause.types.flatMap(({expression})=>{
+      if(!ts!.isIdentifier(expression))return [];
+      const ref=binding(expression,true);
+      return ref?[ref]:[];
+    }));
+  }
+  return {tests,calls,contracts};
 }
 
 function contractOwners(target:CodeSymbol,source?:Source){
@@ -157,6 +176,15 @@ function related(root:string,targets:CodeSymbol[],sources:Map<string,Source>,loc
   if(!targets.length)return [];
   const {files,read,graph}=candidateGraph(root,targets,sources,localFile,reasons);
   const paths={has:(file:string)=>!!localFile(root,file)} as Set<string>;
+  const cache=new Map<string,ReturnType<typeof jsEvidence>>();
+  function evidence(file:string){
+    if(!cache.has(file)){
+      const source=read.get(file);
+      const js=source && ["typescript","javascript"].includes(source.node.language);
+      cache.set(file,js?jsEvidence(root,file,source.body,paths):undefined);
+    }
+    return cache.get(file);
+  }
   const result=new Set<string>();
   const add=(row:string)=>{
     if(result.size<256)result.add(row);
@@ -180,17 +208,19 @@ function related(root:string,targets:CodeSymbol[],sources:Map<string,Source>,loc
       else if(uniqueCall && caller.file===s.file)provenance="local call";
       else if(uniqueCall && imported.has(caller.file))provenance="import + call";
       if(!provenance)continue;
-      if(!isTestFile(caller.file))add(`Caller ${label(caller)} (${provenance} → ${display(s.name)})`);
-      else if(site && unique && site.line>=caller.line && site.line<=caller.endLine){
+      if(!isTestFile(caller.file)){
+        const js=["typescript","javascript"].includes(files[caller.file]?.language);
+        if(js?evidence(caller.file)?.calls(caller,s):qualified)
+          add(`Caller ${label(caller)} (${provenance} → ${display(s.name)})`);
+        else reasons.add("caller binding not verified");
+      }else if(site && unique && site.line>=caller.line && site.line<=caller.endLine){
         ranges.add(caller.file);
         add(`Test ${display(caller.file)} L${caller.line}-${caller.endLine} (qualified call → ${display(s.name)})`);
       }else testPaths.add(caller.file);
     }
     for(const file of testPaths){
       if(ranges.has(file))continue;
-      const source=read.get(file);
-      const blocks=uniqueCall && source && ["typescript","javascript"].includes(source.node.language) && imported.has(file)
-        ? jsTests(root,file,source.body,s,paths) : [];
+      const blocks=uniqueCall && imported.has(file)?evidence(file)?.tests(s)??[]:[];
       if(blocks.length){
         for(const [start,end] of blocks)add(`Test ${display(file)} L${start}-${end} (import + call → ${display(s.name)})`);
       }else{
@@ -198,15 +228,21 @@ function related(root:string,targets:CodeSymbol[],sources:Map<string,Source>,loc
         add(`Test candidate ${display(file)} (path only; ${imported.has(file)?"imports changed module":"graph call"} → ${display(s.name)})`);
       }
     }
-    for(const owner of contractOwners(s,sources.get(s.file)))for(const name of owner.contracts??[]){
-      const candidates=(graph.symbolByName.get(name)??[]).filter(c=>c.exported &&
-        ["class","interface","trait","type"].includes(c.kind) && files[c.file]?.language===files[s.file]?.language);
-      if(candidates.length===1)add(`Contract ${label(candidates[0])} (implements: ${display(owner.name)})`);
-      else reasons.add("public contract range unavailable or ambiguous");
+    for(const owner of contractOwners(s,sources.get(s.file))){
+      const refs=evidence(owner.file)?.contracts(owner)??[];
+      if(refs.length<(owner.contracts?.length??0))reasons.add("public contract binding unavailable");
+      for(const ref of refs){
+        const candidates=(graph.symbolByName.get(ref.name)??[]).filter(c=>c.file===ref.file &&
+          (ref.line===undefined || c.line===ref.line) && ["class","interface","trait","type"].includes(c.kind));
+        if(candidates.length!==1)reasons.add("public contract range unavailable or ambiguous");
+        else if(candidates[0].exported)add(`Contract ${label(candidates[0])} (implements: ${display(owner.name)})`);
+      }
     }
-    if(unique && s.exported)for(const implementation of graph.implementationsByContract.get(s.name)??[])
-      if(files[implementation.file].language===files[s.file]?.language)
-        add(`Implementation ${label(implementation)} (contract: ${display(s.name)})`);
+    if(unique && s.exported)for(const implementation of graph.implementationsByContract.get(s.name)??[]){
+      if(evidence(implementation.file)?.contracts(implementation).some(ref=>ref.file===s.file && ref.name===s.name &&
+        (ref.line===undefined || ref.line===s.line)))add(`Implementation ${label(implementation)} (contract: ${display(s.name)})`);
+      else reasons.add("implementation binding not verified");
+    }
   }
   return [...result];
 }

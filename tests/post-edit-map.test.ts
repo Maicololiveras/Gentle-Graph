@@ -225,6 +225,41 @@ it("does not clear a boundary review when a changed source is too large to inspe
   assert.doesNotMatch(result.text,/^No boundary findings/m);
 });
 
+it("does not attribute a call to a parameter that shadows the changed import",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  write("consumer.ts",'import {parse} from "./changed.ts";\nexport function shadow(parse:()=>number){return parse();}\nexport function real(){return parse();}\n');
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  const {text}=read();
+  assert.match(text,/^Caller consumer\.ts#real L3-3/m);
+  assert.doesNotMatch(text,/^Caller consumer\.ts#shadow/m);
+});
+
+it("does not replace a private implemented contract with a public namesake",t=>{
+  const {write,read,commit}=fixture(t);
+  const body="interface Pricer {}\nexport class Invoice implements Pricer {\n  quote(){return 1;}\n}\n";
+  write("changed.ts",body);
+  write("other.ts","export interface Pricer {outside:true}\n");
+  commit();
+  write("changed.ts",body.replace("return 1","return 2"));
+  assert.doesNotMatch(read().text,/^Contract other\.ts#Pricer/m);
+  write("changed.ts",body.replace("interface Pricer {}",'import { Pricer } from "./other.ts";').replace("return 1","return 2"));
+  assert.match(read().text,/^Contract other\.ts#Pricer L1-1 \(implements: Invoice\)$/m);
+});
+
+it("keeps a test inside an uninvoked registration helper path-only",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  write("nested.test.ts",'import {parse} from "./changed.ts";\nfunction neverInvoked(){\n  it("not registered",()=>{ parse(); });\n}\n');
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  const {text,partial}=read();
+  assert.equal(partial,true);
+  assert.match(text,/^Test candidate nested\.test\.ts .*path only/m);
+  assert.doesNotMatch(text,/^Test nested\.test\.ts /m);
+});
+
 it("does not map index hunks onto worktree lines when the staged edit is overwritten",t=>{
   const {git,write,read,commit}=fixture(t);
   const base="export function staged(){return 1;}\nexport function actual(){return 3;}\n";
