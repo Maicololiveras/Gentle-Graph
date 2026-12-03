@@ -305,6 +305,28 @@ it("does not credit Node tests or suites disabled by skip options",t=>{
     ["Test options.test.ts L7-7 (import + call → parse)"]);
 });
 
+it("keeps Node test evidence when a later options spread may override skip",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  write("spread.test.ts",[
+    'import {test} from "node:test";',
+    'import {parse} from "./changed.ts";',
+    'test("enabled by spread",{skip:true,...{skip:false}},()=>parse());',
+    'test("still skipped",{...{skip:false},skip:true},()=>parse());',
+  ].join("\n"));
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  assert.deepEqual(read(),{
+    text:[
+      "No boundary findings in changed files.",
+      "Post-edit map: 2/2 shown/total.",
+      "Changed changed.ts#parse L1-1 (public)",
+      "Test spread.test.ts L3-3 (import + call → parse)",
+    ].join("\n"),
+    partial:false,reviewedCount:1,
+  });
+});
+
 it("retains a method caller on the changed receiver, not a same-named property",t=>{
   const {write,read,commit}=fixture(t);
   const body="export class Calculator {\n  quote(){return 1;}\n}\n";

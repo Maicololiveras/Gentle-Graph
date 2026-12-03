@@ -140,8 +140,9 @@ function jsEvidence(root:string,file:string,body:string,paths:Set<string>){
   }
   function skipsNodeRegistration(args:readonly TS.Expression[]){
     const options=args.find(ts!.isObjectLiteralExpression);
-    const flag=options?.properties.findLast(prop=>prop.name &&
-      (ts!.isIdentifier(prop.name) || ts!.isStringLiteral(prop.name)) && prop.name.text==="skip");
+    // A spread after an explicit skip may override it.
+    const flag=options?.properties.findLast(prop=>ts!.isSpreadAssignment(prop) || (prop.name &&
+      (ts!.isIdentifier(prop.name) || ts!.isStringLiteral(prop.name)) && prop.name.text==="skip"));
     if(!flag || !ts!.isPropertyAssignment(flag))return false;
     const value=flag.initializer;
     return value.kind===ts!.SyntaxKind.TrueKeyword || (ts!.isStringLiteralLike(value) && value.text.length>0);
