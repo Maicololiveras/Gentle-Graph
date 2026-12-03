@@ -89,12 +89,14 @@ export function guardDiff(projectRoot:string) {
   }
   const lines=[...findings].slice(0,3).map(line=>line.replace(/[\r\n]/g," "));
   const staged=inventory("staged inventory",["diff","--cached",...names,"--","."]);
+  let mapOverlap=false;
   if(staged.length){
     const unstaged=new Set(inventory("unstaged inventory",["diff",...names,"--","."]));
-    if(staged.some(file=>unstaged.has(file) || untracked.has(file) || !touched.has(file)))
-      reasons.add("staged and unstaged edits may overlap; net worktree ranges only");
+    mapOverlap=staged.some(file=>unstaged.has(file) || untracked.has(file) || !touched.has(file));
   }
+  // Inventory failures still qualify the boundary verdict; overlap only qualifies the map.
   if(!lines.length && changed.length && !reasons.size)lines.push("No boundary findings in changed files.");
+  if(mapOverlap)reasons.add("staged and unstaged edits may overlap; net worktree ranges only");
   if(changed.some(isIndexableFile) || reasons.size)lines.push(...postEditMap(root,changed,untracked,sources,localFile,reasons));
   if(reasons.size)lines.push(`Partial review: ${reviewedCount}/${changed.length} known paths; ${[...reasons].join(", ")}.`);
   return {text:lines.join("\n") || "No changes.",

@@ -284,6 +284,27 @@ it("retains executed suite and assertion callbacks but not uninvoked helpers",t=
     [["5","5"],["6","6"],["7","7"],["9","9"]]);
 });
 
+it("does not credit Node tests or suites disabled by skip options",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  write("options.test.ts",[
+    'import {describe,it,test} from "node:test";',
+    'import {parse} from "./changed.ts";',
+    'test("skipped",{skip:true},()=>parse());',
+    'describe("skipped suite",{skip:true},()=>{',
+    '  it("skipped descendant",()=>parse());',
+    '});',
+    'test("enabled",{skip:false},()=>parse());',
+  ].join("\n"));
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  const {text,partial,reviewedCount}=read();
+  assert.equal(partial,false);
+  assert.equal(reviewedCount,1);
+  assert.deepEqual(text.split("\n").filter(row=>row.startsWith("Test ")),
+    ["Test options.test.ts L7-7 (import + call → parse)"]);
+});
+
 it("retains a method caller on the changed receiver, not a same-named property",t=>{
   const {write,read,commit}=fixture(t);
   const body="export class Calculator {\n  quote(){return 1;}\n}\n";
@@ -340,6 +361,9 @@ it("does not map index hunks onto worktree lines when the staged edit is overwri
   write("code.ts",`// shift\n${base.replace("return 3","return 4")}`);
   const result=read();
   assert.equal(result.partial,true);
+  assert.equal(result.reviewedCount,1);
+  assert.match(result.text,/^No boundary findings in changed files\.$/m);
+  assert.match(result.text,/^Partial review: 1\/1 known paths; staged and unstaged edits may overlap/m);
   assert.match(result.text,/Changed .*code\.ts#actual L3-3/);
   assert.doesNotMatch(result.text,/#staged/);
 });

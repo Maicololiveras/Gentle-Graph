@@ -138,6 +138,14 @@ function jsEvidence(root:string,file:string,body:string,paths:Set<string>){
     const init=constValue(d);
     if(init && (ts!.isArrowFunction(init)||ts!.isFunctionExpression(init)))return init;
   }
+  function skipsNodeRegistration(args:readonly TS.Expression[]){
+    const options=args.find(ts!.isObjectLiteralExpression);
+    const flag=options?.properties.findLast(prop=>prop.name &&
+      (ts!.isIdentifier(prop.name) || ts!.isStringLiteral(prop.name)) && prop.name.text==="skip");
+    if(!flag || !ts!.isPropertyAssignment(flag))return false;
+    const value=flag.initializer;
+    return value.kind===ts!.SyntaxKind.TrueKeyword || (ts!.isStringLiteralLike(value) && value.text.length>0);
+  }
   function framework(call:TS.CallExpression){
     const callee=call.expression;
     const modifier=ts!.isPropertyAccessExpression(callee) && /^(only|skip|todo)$/.test(callee.name.text)?callee.name.text:undefined;
@@ -164,6 +172,7 @@ function jsEvidence(root:string,file:string,body:string,paths:Set<string>){
       name=member;
     }
     if(moduleName && !["node:test","vitest","@jest/globals","mocha"].includes(moduleName))return;
+    if(moduleName==="node:test" && skipsNodeRegistration(call.arguments))return;
     if(/^(describe|suite|it|test)$/.test(name))
       return {kind:/^(describe|suite)$/.test(name)?"suite":"test",callback:call.arguments.map(callable).findLast(Boolean)};
   }
