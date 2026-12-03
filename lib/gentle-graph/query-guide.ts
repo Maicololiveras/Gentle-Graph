@@ -219,7 +219,9 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
         +Math.min(5,s.endLine-s.line) + Number(s.calls.length>0)
         -(small && /^(?:is|has|can|should)[A-Z]/.test(short(s))?12:0);
     };
-    const symbol=named[0] ?? contained ?? operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
+    let symbol:CodeSymbol|undefined;
+    if(!site || contained || named.length>1 || constant)
+      symbol=named[0] ?? contained ?? operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
     return {module,symbol,named,constant,site,priority:constant || named.length?3:site?.weight===4?2:dependency?1:0};
   });
   // Only change the displayed lead on positive evidence. Module membership
@@ -231,7 +233,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     guide.recommendedModules.unshift(primary.module);
 
   }
-  const testAnchors=new Map<string,string[]>();
+  const testAnchors=new Map<string,{literals:string[]; constant:boolean}>();
   for (const {module,symbol,named,constant,site} of ranked) {
     const stem=path.posix.parse(module.file).name;
     const callers=symbol && !constant ? callersOf(symbol) : [];
@@ -250,7 +252,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const range=module.range;
     if(!range)continue;
     const includedSite=site && site.line>=range.start && site.line<=range.end;
-    module.coordinate=`${range.symbol} L${range.start}-${range.end}${includedSite?` ${site.literal} @${site.line}`:""}`;
+    module.coordinate=`${range.symbol} L${range.start}-${range.end}${includedSite && (symbol || constant)?` ${site.literal} @${site.line}`:""}`;
     if(symbol && !constant && lookup.symbolByName.get(symbol.name)?.length===1 &&
        (!sqlGuide || sqliteBackend().uniqueSqlSymbol(resolved,symbol.name))){
       const crossFile=callers.filter(s=>s.file!==module.file);
@@ -266,10 +268,11 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
         }
       } catch { /* A concurrent edit may remove the caller. */ }
     }
-    if(module.associatedTest){
-      const anchors=constant || !includedSite?[]:literals.length?literals.filter(literal=>sites.some(s=>
+    if(module.associatedTest && (symbol || constant)){
+      let anchors:string[]=[];
+      if(includedSite)anchors=literals.length?literals.filter(literal=>sites.some(s=>
         s.file===module.file && s.literal===literal && s.line>=range.start && s.line<=range.end)):[site.literal];
-      testAnchors.set(module.file,anchors);
+      testAnchors.set(module.file,{literals:anchors,constant:Boolean(constant)});
     }
   }
   if (options.includeSnippets) {
@@ -283,7 +286,10 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const {top,testRows}=planGuideHeader(guide);
     for(const i of testRows){
       const module=top[i];
-      module.testRange=guideTestRange(resolved,module.associatedTest!,module.range!.symbol.split(","),testAnchors.get(module.file)??[]);
+      const anchors=testAnchors.get(module.file);
+      const {associatedTest,range}=module;
+      if(anchors && associatedTest && range)module.testRange=guideTestRange(resolved,associatedTest,range.symbol.split(","),
+        anchors,spec=>resolveImport(associatedTest,spec,scope.paths,resolved)===module.file);
     }
   }
   guide.coChanged=coChanged(resolved,guide.recommendedModules[0]?.file,options.scope);

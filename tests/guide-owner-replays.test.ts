@@ -110,7 +110,10 @@ for (const row of replays) it(`owner replay ${row.profile}/${row.round} ${row.fi
   assert.equal(primary.file,file,result);
   assert.equal(primary.range?.symbol,symbol,result);
   assert.equal(primary.associatedTest,test,result);
-  assert.ok(result.split('\n')[0].endsWith(`test ${test} L${start}-${end}`),result);
+  // The unbound bridge in the replay cannot prove summary or combined dispatch.
+  const exact=start!==null && end!==null;
+  assert.deepEqual(primary.testRange && [primary.testRange.start,primary.testRange.end],exact?[start,end]:undefined,result);
+  assert.ok(result.split('\n')[0].endsWith(`test ${test}${exact?` L${start}-${end}`:''}`),result);
   assert.ok(result.split('\n')[0].includes(String(evidence)),result);
   if(row.profile==='default'){
     assert.ok(guide.recommendedModules.slice(0,3).some(m=>m.range?.symbol==='discoverAgentsIn'),result);

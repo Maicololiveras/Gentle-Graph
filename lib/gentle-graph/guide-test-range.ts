@@ -16,7 +16,7 @@ function guideSyntax(root:string,file:string){
     if(!stat.isFile() || stat.size>256*1024)return;
     const ts=workspaceCompiler(root) as typeof TS|undefined;
     if(!ts)return;
-    const sf=ts.createSourceFile(file,fs.readFileSync(target,"utf8"),ts.ScriptTarget.Latest,false);
+    const sf=ts.createSourceFile(file,fs.readFileSync(target,"utf8"),ts.ScriptTarget.Latest,true);
     if((sf as TS.SourceFile & {parseDiagnostics?: readonly TS.Diagnostic[]}).parseDiagnostics?.length)return;
     return {ts,sf,range:(node:TS.Node,symbol:string):GuideRange=>({symbol,
       start:sf.getLineAndCharacterOfPosition(node.getStart(sf)).line+1,
@@ -58,16 +58,63 @@ export function inferredDispatchSite(root:string,file:string,words:string[]){
   if(sites.length===1)return sites[0];
 }
 
-export function guideTestRange(root:string,file:string,symbols:string[],literals:string[]):GuideRange|undefined{
-  if(!symbols.length && !literals.length)return;
+function testBindings(ts:typeof TS,sf:TS.SourceFile,root:string,symbols:string[],importsOwner:(specifier:string)=>boolean){
+  const file=sf.fileName;
+  const wantedImports=new Set(symbols.map(name=>name.split(".")[0]));
+  const imports=new Map<TS.Declaration,string>();
+  for(const node of sf.statements){
+    if(!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier))continue;
+    const clause=node.importClause, bindings=clause?.namedBindings;
+    if(!bindings || clause?.isTypeOnly || !ts.isNamedImports(bindings))continue;
+    const matching=bindings.elements.filter(spec=>!spec.isTypeOnly && wantedImports.has((spec.propertyName??spec.name).text));
+    if(matching.length && importsOwner(node.moduleSpecifier.text))
+      for(const spec of matching)imports.set(spec,(spec.propertyName??spec.name).text);
+  }
+  if(!imports.size)return;
+
+  // Bind only the already bounded test file. Module identity comes from the
+  // indexed workspace paths, not a compiler walk of imports or configuration.
+  const checker=ts.createProgram([file],{allowJs:true,noLib:true,noResolve:true,types:[]},{
+    getSourceFile:name=>name===file?sf:undefined,
+    fileExists:name=>name===file, readFile:()=>undefined, writeFile:()=>{},
+    getDefaultLibFileName:()=>"", getCurrentDirectory:()=>root, getDirectories:()=>[],
+    getCanonicalFileName:name=>name, useCaseSensitiveFileNames:()=>true, getNewLine:()=>"\n",
+  }).getTypeChecker();
+  return (expr:TS.Expression)=>{
+    if(!ts.isIdentifier(expr))return;
+    const declarations=checker.getSymbolAtLocation(expr)?.declarations;
+    if(declarations?.length===1)return imports.get(declarations[0]);
+  };
+}
+
+export function guideTestRange(root:string,file:string,symbols:string[],
+  {literals,constant}:{literals:string[];constant:boolean},importsOwner:(specifier:string)=>boolean):GuideRange|undefined{
   const syntax=guideSyntax(root,file);
   if(!syntax)return;
   const {ts,sf,range}=syntax;
-  const names=new Set(symbols.map(name=>name.split(/::|\./).at(-1) ?? name));
+  const binding=testBindings(ts,sf,root,symbols,importsOwner);
+  if(!binding)return;
+  const names=new Set(symbols);
   const needles=new Set(literals.length?literals:names);
+
+  function invoked(node:TS.CallExpression|TS.NewExpression){
+    const expr=node.expression;
+    if(!ts.isPropertyAccessExpression(expr))return constant?undefined:binding(expr);
+    const receiver=expr.expression;
+    if(constant){
+      const arg=node.arguments?.[0];
+      if(ts.isCallExpression(node) && expr.name.text==="includes" && arg && ts.isStringLiteralLike(arg))return binding(receiver);
+      return;
+    }
+    if(ts.isNewExpression(receiver)){
+      const owner=binding(receiver.expression);
+      if(owner)return `${owner}.${expr.name.text}`;
+    }
+  }
   type Block={node:TS.CallExpression; title:string; hits:Set<string>; suite:boolean};
   const stack:Block[]=[], candidates:Block[]=[];
   function visit(node:TS.Node){
+    if(ts.isFunctionLike(node) || ts.isClassLike(node))return;
     if(ts.isCallExpression(node)){
       const expr=node.expression;
       const callee=ts.isPropertyAccessExpression(expr)?expr.expression:expr;
@@ -77,24 +124,26 @@ export function guideTestRange(root:string,file:string,symbols:string[],literals
       if(/^(?:describe|suite|test|it)$/.test(runner) && title && ts.isStringLiteralLike(title) && callback){
         const block={node,title:title.text,hits:new Set<string>(),suite:/^(?:describe|suite)$/.test(runner)};
         stack.push(block);
-        visit(title);
         visit(callback.body);
         stack.pop();
         if(block.hits.size===needles.size)candidates.push(block);
         return;
       }
     }
-    if(ts.isIdentifier(node) && needles.has(node.text))for(const block of stack)block.hits.add(node.text);
-    if(ts.isStringLiteralLike(node)){
-      const tokens=node.text.split(/[^\p{ID_Continue}$]+/u);
-      for(const token of tokens)if(needles.has(token))for(const block of stack)block.hits.add(token);
+    if((ts.isCallExpression(node) || ts.isNewExpression(node)) && stack.some(block=>!block.suite)){
+      const name=invoked(node);
+      if(name && names.has(name)){
+        const args=(constant?node.arguments?.slice(0,1):node.arguments)??[];
+        const hits=literals.length?args.flatMap(arg=>ts.isStringLiteralLike(arg) && needles.has(arg.text)?[arg.text]:[]):[name];
+        for(const block of stack)for(const hit of hits)block.hits.add(hit);
+      }
     }
     ts.forEachChild(node,visit);
   }
   visit(sf);
   // A uniquely named contract suite is stronger than repeated uses of
   // that contract across its individual cases.
-  const titled=literals.length?[]:candidates.filter(block=>needles.size===1 && needles.has(block.title));
+  const titled=constant || !literals.length?candidates.filter(block=>block.suite && names.size===1 && names.has(block.title)):[];
   if(titled.length===1)return range(titled[0].node,titled[0].title);
   const cases=candidates.filter(block=>!block.suite);
   const best=cases.length?cases:candidates.filter(block=>!candidates.some(other=>other.node.pos>block.node.pos && other.node.end<block.node.end));

@@ -158,7 +158,7 @@ it('only resolves test ranges for rows that survive the publication budget',t=>{
   const cases=[['orders','saveOrder'],[`orders-a-${'字'.repeat(102)}`,'ordersAlpha'],[`orders-b-${'界'.repeat(102)}`,'ordersBeta']];
   for(const [stem,name] of cases){
     fs.writeFileSync(path.join(root,`${stem}.ts`),`export function ${name}(){return 1;}`);
-    fs.writeFileSync(path.join(root,`${stem}.test.ts`),`it('works',()=>${name}());`);
+    fs.writeFileSync(path.join(root,`${stem}.test.ts`),`import {${name}} from './${stem}.ts'; it('works',()=>${name}());`);
   }
   const original=fs.readFileSync;
   const readTests=new Set<string>();
@@ -199,6 +199,47 @@ it('drops the optional caller before a feasible primary exact test range',t=>{
     assert.ok(packed.split('\n').includes(read));
     assert.ok(receiveEvidence(root,packed).startsWith(`Use read ${owner} offset=1 limit=3`));
   }
+});
+
+it('keeps order_dispatch_state at L120 outside an unrelated L1 export',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-literal-only-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(root,'orders.ts'),
+    `export function unrelated(){}\n${'\n'.repeat(118)}const states = ['order_dispatch_state'];`);
+  const guide=graphGuide('order_dispatch_state',{projectRoot:root});
+  assert.deepEqual(guide.recommendedModules[0]?.range,{symbol:'order_dispatch_state',start:120,end:120});
+  assert.deepEqual(formatGuide(guide).split('\n').slice(0,2),[
+    'orders.ts order_dispatch_state L120-120',
+    'read({"path":"orders.ts","offset":120,"limit":1})',
+  ]);
+});
+
+for(const [kind,statement,ext='ts'] of [
+  ['real alias call','assert.equal(persist(), 1);','ts'],
+  ['real alias call in JavaScript','assert.equal(persist(), 1);','js'],
+  ['identifier without call','assert.ok(persist);'],
+  ['incidental string/comment','console.log("saveOrder"); // persist()'],
+  ['shadowed binding','const persist = () => 2; assert.equal(persist(), 2);'],
+  ['uninvoked nested function','function helper(){ persist(); }'],
+  ['wrong import owner','assert.equal(persist(), 1);'],
+  ['type-only binding','persist();'],
+] as const) it(`uses a test range only for a bound call: ${kind}`,t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-alias-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(root,'orders.ts'),'export function saveOrder(){ return 1; }');
+  if(kind==='wrong import owner')fs.writeFileSync(path.join(root,'other.ts'),'export function saveOrder(){ return 1; }');
+  const testFile=`orders.test.${ext}`;
+  const exact=kind.startsWith('real alias call');
+  fs.writeFileSync(path.join(root,testFile),[
+    `import ${kind==='type-only binding'?'type ':''}{saveOrder as persist} from './${kind==='wrong import owner'?'other':'orders'}.ts';`,
+    `it('candidate', () => { ${statement}\n});`,
+    ...(exact?[`it('audit', () => { console.log('saveOrder'); /* persist(); */ });`]:[]),
+  ].join('\n'));
+  const guide=graphGuide('orders saveOrder',{projectRoot:root});
+  const owner=guide.recommendedModules[0];
+  assert.equal(owner.associatedTest,testFile);
+  assert.deepEqual(owner.testRange,exact?{symbol:'candidate',start:2,end:3}:undefined);
+  assert.equal(formatGuide(guide).split('\n')[0],`orders.ts saveOrder L1-1 test ${testFile}${exact?' L2-3':''}`);
 });
 
 it('retains the primary symbol instead of a distant literal on overflow',t=>{
