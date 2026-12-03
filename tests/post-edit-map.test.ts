@@ -64,6 +64,47 @@ it("does not attribute a same-named call to an unrelated import",t=>{
   assert.equal(partial,true);
 });
 
+it("publishes exact test ranges only for calls to the changed import binding",t=>{
+  const {write,read,commit}=fixture(t);
+  const base="export function parse(){return 1;}\nexport function marker(){return 7;}\n";
+  write("changed.ts",base);
+  write("consumer.test.ts",'import {marker} from "./changed.ts";\nit("property", () => {\n  marker();\n  JSON.parse("1");\n});\n');
+  write("bound.test.ts",'import {parse as readValue} from "./changed.ts";\nit("bound", () => {\n  readValue();\n});\nit("shadow", () => {\n  const readValue=()=>0;\n  readValue();\n});\n');
+  commit();
+  write("changed.ts",base.replace("return 1","return 2"));
+  const result=read();
+  assert.match(result.text,/^Test candidate consumer\.test\.ts \(path only;/m);
+  assert.doesNotMatch(result.text,/^Test consumer\.test\.ts L2-5/m);
+  assert.match(result.text,/^Test bound\.test\.ts L2-4/m);
+  assert.doesNotMatch(result.text,/^Test bound\.test\.ts L5-8/m);
+});
+
+it("keeps the boundary finding for a valid filename containing U+FFFD",t=>{
+  const {root,write,read,commit}=fixture(t);
+  fs.mkdirSync(path.join(root,"domain"));
+  fs.mkdirSync(path.join(root,"infrastructure"));
+  const file="domain/actual-\ufffd.ts";
+  write(file,"export function amount(){return 0;}\n");
+  write("infrastructure/store.ts","export function load(){return 1;}\n");
+  commit();
+  write(file,'import {load} from "../infrastructure/store.ts";\nexport function amount(){return load();}\n');
+  const result=read();
+  assert.equal(result.reviewedCount,1);
+  assert.match(result.text,/^Boundary: domain\/actual-\ufffd\.ts -> infrastructure\/store\.ts$/m);
+});
+
+it("does not clear a boundary review when a changed source is too large to inspect",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function amount(){return 0;}\n");
+  commit();
+  write("changed.ts",`// ${"x".repeat(256*1024)}\nexport function amount(){return 1;}\n`);
+  const result=read();
+  assert.equal(result.reviewedCount,0);
+  assert.equal(result.partial,true);
+  assert.match(result.text,/source exceeds 256 KiB/);
+  assert.doesNotMatch(result.text,/^No boundary findings/m);
+});
+
 it("does not map index hunks onto worktree lines when the staged edit is overwritten",t=>{
   const {git,write,read,commit}=fixture(t);
   const base="export function staged(){return 1;}\nexport function actual(){return 3;}\n";

@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import {gitGrepFilesSync,gitTextSync} from "./git-scope.ts";
-import {isIndexableFile,isTestFile,parseSourceFile} from "./languages/registry.ts";
-import {stripCommentsAndStrings} from "./languages/lexer-core.ts";
+import {isIndexableFile,isTestFile,parseSourceFile,resolveImport} from "./languages/registry.ts";
+import {workspaceCompiler} from "./languages/typescript.ts";
+import type * as TS from "typescript";
 import type {ParsedFile} from "./languages/types.ts";
 import {getLookup,symbolNames} from "./store.ts";
 import type {CodeSymbol,GraphIndex} from "./types.ts";
@@ -16,10 +17,14 @@ type LocalFile=(root:string,file:string)=>fs.Stats|undefined;
 
 export function safeGitPath(file:string){
   // POSIX permits literal backslashes, but on Windows they would change path traversal.
-  return !path.isAbsolute(file) && !file.includes("\ufffd") && !file.includes("\0") &&
+  return !path.isAbsolute(file) && !file.includes("\0") &&
     (process.platform!=="win32" || !/[:\\]/.test(file)) &&
     file.split("/").every(part=>part && part!=="." && part!=="..");
 }
+
+// A decoded replacement character is ambiguous only for exact map claims.
+// Keep valid filenames in the legacy boundary inventory.
+const mapSafeGitPath=(file:string)=>safeGitPath(file) && !file.includes("\ufffd");
 
 function patchRanges(root:string,file:string,lines:string[],reasons:Set<string>):Range[]{
   let patch:string|null|undefined;
@@ -62,29 +67,48 @@ function patchRanges(root:string,file:string,lines:string[],reasons:Set<string>)
 const display=(text:string)=>text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu,c=>`\\u{${c.codePointAt(0)!.toString(16)}}`);
 const label=(s:CodeSymbol)=>`${display(s.file)}#${display(s.name)} L${s.line}-${s.endLine}`;
 
-// The lexical index does not create JS test blocks. Locate only conventional
-// braced test/it callbacks with an actual call in their uncommented body.
-function jsTests(body:string,language:string,names:string[]):Range[]{
-  const lines=stripCommentsAndStrings(body,language).split(/\r?\n/);
-  const escaped=names.map(s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
-  const call=new RegExp(`(?<![\\w$])(?:${escaped.join("|")})\\s*\\(`);
-  return lines.flatMap((line,i)=>{
-    const opener=line.match(/^\s*(?:it|test)\s*\(\s*,\s*(?:async\s*)?(?:\([^)]*\)\s*=>|function\s*\([^)]*\))\s*\{/);
-    if(!opener)return [];
-    let depth=1;
-    const body=[line.slice(opener[0].length),...lines.slice(i+1,i+120)];
-    for(const [offset,row] of body.entries()){
-      for(const brace of row.matchAll(/[{}]/g)){
-        depth+=brace[0]==="{"?1:-1;
-        if(depth===0){
-          if(!/^\s*\)\s*;?\s*$/.test(row.slice(brace.index+1)))return [];
-          const callback=[...body.slice(0,offset),row.slice(0,brace.index)].join("\n");
-          return call.test(callback)?[[i+1,i+offset+1] as Range]:[];
-        }
-      }
+// Bind one already-bounded test source, without loading its imports or a
+// project program. A property call or a shadowed name is not import evidence.
+function jsTests(root:string,file:string,body:string,target:CodeSymbol,paths:Set<string>):Range[]{
+  const ts=workspaceCompiler(root) as typeof TS|undefined;
+  if(!ts)return [];
+  const sf=ts.createSourceFile(file,body,ts.ScriptTarget.Latest,true);
+  const options:TS.CompilerOptions={allowJs:true,noLib:true,noResolve:true,types:[]};
+  const program=ts.createProgram([file],options,{...ts.createCompilerHost(options),
+    getSourceFile:name=>name===file?sf:undefined,fileExists:()=>false,readFile:()=>undefined});
+  const checker=program.getTypeChecker();
+  const bindings=new Set<TS.Symbol>();
+  for(const statement of sf.statements){
+    if(!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
+      resolveImport(file,statement.moduleSpecifier.text,paths,root)!==target.file)continue;
+    const clause=statement.importClause, named=clause?.namedBindings;
+    if(clause?.isTypeOnly || !named || !ts.isNamedImports(named))continue;
+    for(const element of named.elements){
+      if(element.isTypeOnly || (element.propertyName??element.name).text!==target.name)continue;
+      const binding=checker.getSymbolAtLocation(element.name);
+      if(binding)bindings.add(binding);
     }
-    return [];
-  });
+  }
+  if(!bindings.size)return [];
+  function usesBinding(node:TS.Node):true|undefined {
+    if(ts!.isCallExpression(node) && ts!.isIdentifier(node.expression)){
+      const binding=checker.getSymbolAtLocation(node.expression);
+      if(binding && bindings.has(binding))return true;
+    }
+    return ts!.forEachChild(node,usesBinding);
+  }
+  const ranges:Range[]=[];
+  const line=(offset:number)=>sf.getLineAndCharacterOfPosition(offset).line+1;
+  function visit(node:TS.Node){
+    if(ts!.isCallExpression(node) && ts!.isIdentifier(node.expression) && /^(it|test)$/.test(node.expression.text)){
+      const callback=node.arguments.find(arg=>ts!.isArrowFunction(arg)||ts!.isFunctionExpression(arg));
+      if(callback && ts!.isBlock(callback.body) && usesBinding(callback.body))
+        ranges.push([line(node.getStart(sf)),line(node.end-1)]);
+    }
+    ts!.forEachChild(node,visit);
+  }
+  visit(sf);
+  return ranges;
 }
 
 function contractOwners(target:CodeSymbol,source?:Source){
@@ -110,7 +134,7 @@ function candidateGraph(root:string,targets:CodeSymbol[],sources:Map<string,Sour
   const read=new Map<string,Source>();
   for(const file of new Set([...targets.map(s=>s.file),...(hits??[]).slice(0,candidateLimit)])){
     try {
-      const stat=safeGitPath(file)?localFile(root,file):undefined;
+      const stat=mapSafeGitPath(file)?localFile(root,file):undefined;
       if(!stat || stat.size>sourceLimit)throw new Error("candidate unavailable");
       const cached=sources.get(file);
       const body=cached?.body??fs.readFileSync(path.join(root,file),"utf8");
@@ -126,6 +150,7 @@ function candidateGraph(root:string,targets:CodeSymbol[],sources:Map<string,Sour
 function related(root:string,targets:CodeSymbol[],sources:Map<string,Source>,localFile:LocalFile,reasons:Set<string>){
   if(!targets.length)return [];
   const {files,read,graph}=candidateGraph(root,targets,sources,localFile,reasons);
+  const paths={has:(file:string)=>!!localFile(root,file)} as Set<string>;
   const result=new Set<string>();
   const add=(row:string)=>{
     if(result.size<256)result.add(row);
@@ -159,7 +184,7 @@ function related(root:string,targets:CodeSymbol[],sources:Map<string,Source>,loc
       if(ranges.has(file))continue;
       const source=read.get(file);
       const blocks=uniqueCall && source && ["typescript","javascript"].includes(source.node.language) && imported.has(file)
-        ? jsTests(source.body,source.node.language,names) : [];
+        ? jsTests(root,file,source.body,s,paths) : [];
       if(blocks.length){
         for(const [start,end] of blocks)add(`Test ${display(file)} L${start}-${end} (import + call → ${display(s.name)})`);
       }else{
@@ -189,6 +214,7 @@ export function postEditMap(root:string,changed:string[],untracked:Set<string>,s
   const sourcePaths=changed.filter(isIndexableFile);
   if(sourcePaths.length>mapFileLimit)reasons.add("changed source map limit reached");
   for(const file of sourcePaths.slice(0,mapFileLimit)){
+    if(!mapSafeGitPath(file)){reasons.add("unrepresentable map path");continue;}
     const source=sources.get(file);
     if(!source){
       reasons.add(fs.existsSync(path.join(root,file))?"worktree source range unavailable":"deleted or missing source has no current range");

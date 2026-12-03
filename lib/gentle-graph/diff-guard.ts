@@ -91,7 +91,7 @@ export function guardDiff(projectRoot:string) {
     if(staged.some(file=>unstaged.has(file) || untracked.has(file) || !touched.has(file)))
       reasons.add("staged and unstaged edits may overlap; net worktree ranges only");
   }
-  if(!lines.length && changed.length)lines.push("No boundary findings in changed files.");
+  if(!lines.length && changed.length && !reasons.size)lines.push("No boundary findings in changed files.");
   if(changed.some(isIndexableFile) || reasons.size)lines.push(...postEditMap(root,changed,untracked,sources,localFile,reasons));
   if(reasons.size)lines.push(`Partial review: ${reviewedCount}/${changed.length} known paths; ${[...reasons].join(", ")}.`);
   return {text:lines.join("\n") || "No changes.",
