@@ -138,12 +138,25 @@ function jsEvidence(root:string,file:string,body:string,paths:Set<string>){
     const init=constValue(d);
     if(init && (ts!.isArrowFunction(init)||ts!.isFunctionExpression(init)))return init;
   }
+  function unwrap(expr:TS.Expression){
+    while(ts!.isParenthesizedExpression(expr))expr=expr.expression;
+    return expr;
+  }
+  function writesSkip(prop:TS.ObjectLiteralElementLike):boolean|undefined{
+    const name=prop.name;
+    if(!name)return; // A spread may write any key.
+    if(ts!.isComputedPropertyName(name)){
+      const key=unwrap(name.expression);
+      if(ts!.isStringLiteralLike(key))return key.text==="skip";
+      if(ts!.isNumericLiteral(key))return false;
+      return; // An unknown computed key may also overwrite skip.
+    }
+    return (ts!.isIdentifier(name) || ts!.isStringLiteral(name)) && name.text==="skip";
+  }
   function skipsNodeRegistration(args:readonly TS.Expression[]){
     const options=args.find(ts!.isObjectLiteralExpression);
-    // A spread after an explicit skip may override it.
-    const flag=options?.properties.findLast(prop=>ts!.isSpreadAssignment(prop) || (prop.name &&
-      (ts!.isIdentifier(prop.name) || ts!.isStringLiteral(prop.name)) && prop.name.text==="skip"));
-    if(!flag || !ts!.isPropertyAssignment(flag))return false;
+    const flag=options?.properties.findLast(prop=>writesSkip(prop)!==false);
+    if(!flag || writesSkip(flag)!==true || !ts!.isPropertyAssignment(flag))return false;
     const value=flag.initializer;
     return value.kind===ts!.SyntaxKind.TrueKeyword || (ts!.isStringLiteralLike(value) && value.text.length>0);
   }
@@ -177,10 +190,30 @@ function jsEvidence(root:string,file:string,body:string,paths:Set<string>){
     if(/^(describe|suite|it|test)$/.test(name))
       return {kind:/^(describe|suite)$/.test(name)?"suite":"test",callback:call.arguments.map(callable).findLast(Boolean)};
   }
-  // Walk only proven execution edges: registered callbacks and direct calls
-  // to local definitions. Visiting a definition by itself is not evidence.
+  function constantCondition(expr:TS.Expression):boolean|undefined{
+    const value=unwrap(expr);
+    if(value.kind===ts!.SyntaxKind.TrueKeyword)return true;
+    if(value.kind===ts!.SyntaxKind.FalseKeyword || value.kind===ts!.SyntaxKind.NullKeyword)return false;
+    if(ts!.isStringLiteralLike(value))return value.text.length>0;
+    if(ts!.isNumericLiteral(value))return Number(value.text)!==0;
+    if(ts!.isPrefixUnaryExpression(value) && value.operator===ts!.SyntaxKind.ExclamationToken){
+      const operand=constantCondition(value.operand);
+      if(operand!==undefined)return !operand;
+    }
+  }
+  // Follow registered callbacks and direct local calls, but not dead arms of
+  // known conditionals. Nonconstant conditions still need ordinary traversal.
   function executed(node:TS.Node,observe:(call:TS.CallExpression)=>true|void,seen=new Set<TS.Node>()):true|undefined{
     if(ts!.isFunctionLike(node) || ts!.isClassLike(node))return;
+    if(ts!.isIfStatement(node) || ts!.isConditionalExpression(node)){
+      const statement=ts!.isIfStatement(node);
+      const known=constantCondition(statement?node.expression:node.condition);
+      if(known!==undefined){
+        const [yes,no]=statement?[node.thenStatement,node.elseStatement]:[node.whenTrue,node.whenFalse];
+        const arm=known?yes:no;
+        return arm?executed(arm,observe,seen):undefined;
+      }
+    }
     if(ts!.isCallExpression(node)){
       if(observe(node))return true;
       const callback=framework(node)?.callback??callable(node.expression);

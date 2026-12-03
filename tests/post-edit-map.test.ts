@@ -327,6 +327,54 @@ it("keeps Node test evidence when a later options spread may override skip",t=>{
   });
 });
 
+it("uses the last known skip value including computed Node option keys",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  write("computed.test.ts",[
+    'import {test} from "node:test";',
+    'import {parse} from "./changed.ts";',
+    'const key = "skip";',
+    'test("enabled",{skip:true,["skip"]:false},()=>parse());',
+    'test("disabled",{skip:false,["skip"]:true},()=>parse());',
+    'test("unrelated",{skip:true,["other"]:false},()=>parse());',
+    'test("possibly enabled",{skip:true,[key]:false},()=>parse());',
+  ].join("\n"));
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  const {text,partial,reviewedCount}=read();
+  assert.equal(partial,false);
+  assert.equal(reviewedCount,1);
+  assert.deepEqual(text.split("\n").filter(line=>line.startsWith("Test ")),[
+    "Test computed.test.ts L4-4 (import + call → parse)",
+    "Test computed.test.ts L7-7 (import + call → parse)",
+  ]);
+});
+
+it("keeps tests with only unreachable branches path-only, not exact",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  const imports='import {test} from "node:test";\nimport {parse} from "./changed.ts";\n';
+  write("dead.test.ts",imports+[
+    'test("dead if",()=>{ if (false) parse(); });',
+    'test("dead else",()=>{ if (true) {} else parse(); });',
+    'test("dead ternary",()=>false ? parse() : undefined);',
+  ].join("\n"));
+  write("reachable.test.ts",imports+[
+    'test("else",()=>{ if (false) {} else parse(); });',
+    'test("then",()=>{ if ((true)) parse(); });',
+    'test("condition",()=>{ if (parse()) {} });',
+    'test("ternary",()=>false ? undefined : parse());',
+  ].join("\n"));
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  const {text,partial,reviewedCount}=read();
+  assert.equal(partial,true);
+  assert.equal(reviewedCount,1);
+  assert.match(text,/^Test candidate dead\.test\.ts \(path only;/m);
+  assert.deepEqual(text.split("\n").filter(line=>/^Test \S+ L/.test(line)),
+    [3,4,5,6].map(n=>`Test reachable.test.ts L${n}-${n} (import + call → parse)`));
+});
+
 it("retains a method caller on the changed receiver, not a same-named property",t=>{
   const {write,read,commit}=fixture(t);
   const body="export class Calculator {\n  quote(){return 1;}\n}\n";
