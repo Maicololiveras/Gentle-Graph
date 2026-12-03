@@ -116,9 +116,10 @@ export interface ImpactResult {
 }
 
 export interface GuideRange { symbol:string; start:number; end:number }
-export interface GuideSource extends GuideRange { file:string; associatedTest?:string }
+export interface GuideSource extends GuideRange { file:string; associatedTest?:string; testRange?:GuideRange }
 export interface ModuleRecommendation {
   range?: GuideRange;
+  testRange?: GuideRange;
   coordinate?: string;
   caller?: string;
   associatedTest?: string;

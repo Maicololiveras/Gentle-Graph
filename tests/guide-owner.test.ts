@@ -6,8 +6,8 @@ import {it} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import extension from '../extensions/gentle-graph.ts';
 import {closeQuerySessions} from '../lib/gentle-graph/query-session.ts';
-import {receiveEvidence} from '../lib/gentle-graph/task-evidence.ts';
-import {formatGuide} from '../lib/gentle-graph/format.ts';
+import {packGuideEvidence,receiveEvidence} from '../lib/gentle-graph/task-evidence.ts';
+import {formatGuide,guidePublication} from '../lib/gentle-graph/format.ts';
 import {graphGuide} from '../lib/gentle-graph/index.ts';
 
 const intents = [
@@ -49,9 +49,9 @@ for (const [i, intent] of intents.entries()) it(`keeps the overlay owner and dis
         const {content}=await guideTool.execute('owner',{intent,projectRoot:root,includeSnippets});
         const text=content[0].text,lines=text.split('\n');
         assert.ok(Buffer.byteLength(text)<=(includeSnippets?3000:1199));
-        assert.ok(lines.slice(0,3).some(line=>line.startsWith(owner.file+' ')),text);
+        assert.ok(lines.slice(0,3).some(line=>line.startsWith(`${owner.file} `)),text);
         assert.match(lines[3],/^read\(/);assert.equal(lines.filter(line=>line.startsWith('read(')).length,1);
-        assert.ok(receiveEvidence(root,text).includes('Use read '+owner.file+' offset='),text);
+        assert.ok(receiveEvidence(root,text).includes(`Use read ${owner.file} offset=`),text);
       }
     } finally {
       if(prior===undefined)delete process.env.GENTLE_PI_AGENTS_CHILD;else process.env.GENTLE_PI_AGENTS_CHILD=prior;
@@ -100,6 +100,105 @@ ${'\n'.repeat(gap)}export function ${names[1]}(){}`);
   assert.ok(coordinate);
   if(combined)assert.equal(coordinate,'get,run L1-2');
   else assert.match(coordinate,/^\w+ L(\d+)-\1$/);
+});
+
+it('keeps a legacy candidate when two tests have equally direct calls',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-ambiguous-test-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.mkdirSync(path.join(root,'src'));
+  fs.writeFileSync(path.join(root,'src/orders.ts'),'export function saveOrder(){}');
+  fs.writeFileSync(path.join(root,'orders.test.ts'),"import {saveOrder} from './src/orders.ts';\nit('one',()=>saveOrder());\nit('two',()=>saveOrder());");
+  assert.equal(formatGuide(graphGuide('saveOrder',{projectRoot:root})).split('\n')[0],
+    'src/orders.ts saveOrder L1-1 test orders.test.ts');
+  assert.equal(formatGuide(graphGuide('saveOrder',{projectRoot:root,scope:'src'})).split('\n')[0],
+    'src/orders.ts saveOrder L1-1');
+});
+
+it('packs the exact primary read and evidence before expensive optional UTF-8 rows',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-utf8-'));
+  t.after(async()=>{await closeQuerySessions();fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
+  const stem=`orders-${'界'.repeat(45)}`;
+  const source=`${stem}.ts`;
+  const test=`${stem}.test.ts`;
+  const body='export function saveOrder(){\n  return 1;\n}';
+  fs.writeFileSync(path.join(root,source),body);
+  fs.writeFileSync(path.join(root,test),`import {saveOrder} from './${source}';\nit('saves an order',()=>{\n  assert.equal(saveOrder(),1);\n});`);
+  for(const prefix of ['orders-a','orders-b']){
+    const extra=prefix+'界'.repeat(50);
+    fs.writeFileSync(path.join(root,`${extra}.ts`),`export function ${prefix.replace('-','_')}(){}`);
+    fs.writeFileSync(path.join(root,`${extra}.test.ts`),'// candidate');
+  }
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:root});
+  git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');
+  type Tool={name:string;execute:(id:string,p:{intent:string;projectRoot:string;includeSnippets:boolean})=>Promise<{content:{text:string}[]}>};
+  let guideTool!:Tool;
+  extension({registerTool(tool:Tool){if(tool.name==='graph_guide')guideTool=tool;},on(){}} as unknown as Parameters<typeof extension>[0]);
+  const prior=process.env.GENTLE_PI_AGENTS_CHILD;
+  process.env.GENTLE_PI_AGENTS_CHILD='1';
+  t.after(()=>{if(prior===undefined)delete process.env.GENTLE_PI_AGENTS_CHILD;else process.env.GENTLE_PI_AGENTS_CHILD=prior;});
+  for(const includeSnippets of [false,true]){
+    const {content}=await guideTool.execute('utf8',{intent:'orders saveOrder',projectRoot:root,includeSnippets});
+    const text=content[0].text;
+    assert.ok(Buffer.byteLength(text)<=(includeSnippets?3000:1199),text);
+    assert.equal(text.split('\n')[0],`${source} saveOrder L1-3 test ${test} L2-4`);
+    assert.ok(text.split('\n').includes(`read(${JSON.stringify({path:source,offset:1,limit:3})})`),text);
+    assert.ok(receiveEvidence(root,text).includes(`Use read ${source} offset=1 limit=3`),text);
+    if(includeSnippets){
+      assert.ok(receiveEvidence(root,text).includes(`Related test ${test} offset=2 limit=3`),text);
+      fs.appendFileSync(path.join(root,test),'\n// changed after publication');
+      assert.match(receiveEvidence(root,text),/^Revalidate /m);
+      assert.ok(!receiveEvidence(root,text).includes(`Related test ${test} offset=`));
+    }
+  }
+});
+
+it('only resolves test ranges for rows that survive the publication budget',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-unpublished-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const cases=[['orders','saveOrder'],[`orders-a-${'字'.repeat(102)}`,'ordersAlpha'],[`orders-b-${'界'.repeat(102)}`,'ordersBeta']];
+  for(const [stem,name] of cases){
+    fs.writeFileSync(path.join(root,`${stem}.ts`),`export function ${name}(){return 1;}`);
+    fs.writeFileSync(path.join(root,`${stem}.test.ts`),`it('works',()=>${name}());`);
+  }
+  const original=fs.readFileSync;
+  const readTests=new Set<string>();
+  const names=new Set(cases.map(([stem])=>`${stem}.test.ts`));
+  fs.readFileSync=((...args:Parameters<typeof original>)=>{
+    const name=path.basename(String(args[0]));
+    if(names.has(name) && new Error().stack?.includes('guideSyntax'))readTests.add(name);
+    return original(...args);
+  }) as typeof original;
+  try{
+    const g=graphGuide('orders saveOrder',{projectRoot:root});
+    assert.equal(g.recommendedModules.slice(0,3).filter(m=>m.associatedTest).length,3);
+    const {sources}=guidePublication(g);
+    assert.equal(sources.length,2);
+    assert.deepEqual(readTests,new Set(sources.map(row=>row.associatedTest)));
+    assert.ok(sources.every(row=>row.testRange?.start===1 && row.testRange.end===1));
+  }finally{fs.readFileSync=original;}
+});
+
+it('drops the optional caller before a feasible primary exact test range',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-tight-range-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const owner=`orders-${'界'.repeat(91)}.ts`,test='t.test.ts';
+  const caller=`${'c'.repeat(94)}.ts`;
+  fs.writeFileSync(path.join(root,owner),'export function saveOrder(){\n  return 1;\n}\n');
+  fs.writeFileSync(path.join(root,test),`import {saveOrder} from './${owner}';\n\nit('orders',()=>{\n  saveOrder();\n});\n`);
+  fs.writeFileSync(path.join(root,caller),`import {saveOrder} from './${owner}';\nexport function dispatch(){return saveOrder();}\n`);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:root});
+  git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');
+  const primary=`${owner} saveOrder L1-3`;
+  const read=`read(${JSON.stringify({path:owner,offset:1,limit:3})})`;
+  const row=`${primary} <- ${caller}:2 test ${test} L3-5`;
+  const publication={headerLines:2,sources:[{file:owner,symbol:'saveOrder',start:1,end:3,associatedTest:test,testRange:{symbol:'orders',start:3,end:5}}]};
+  for(const cap of [1199,3000]){
+    const packed=packGuideEvidence(root,`${row}\n${read}`,publication,cap);
+    assert.ok(Buffer.byteLength(packed)<=cap,packed);
+    assert.match(packed.split('\n')[0],/test t\.test\.ts L3-5$/);
+    assert.ok(packed.split('\n').includes(read));
+    assert.ok(receiveEvidence(root,packed).startsWith(`Use read ${owner} offset=1 limit=3`));
+  }
 });
 
 it('retains the primary symbol instead of a distant literal on overflow',t=>{

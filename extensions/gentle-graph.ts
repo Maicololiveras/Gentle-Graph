@@ -107,15 +107,8 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 			return timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), async () => {
       const reply=await sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets},_signal);
       if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && reply.publication){
-        const {packEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
-        const {sources,headerLines}=reply.publication, lines=reply.text.split("\n");
-        const budget=includeSnippets ? 3000 : 1199;
-        const block=packEvidence(root,sources,budget-Buffer.byteLength(lines.slice(0,headerLines).join("\n"))-1);
-        if(block){
-          let bytes=Buffer.byteLength(reply.text)+1+Buffer.byteLength(block);
-          while(bytes>budget && lines.length>headerLines)bytes-=1+Buffer.byteLength(lines.pop()!);
-          return {...reply,text:[...lines,block].join("\n")};
-        }
+        const {packGuideEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
+        return {...reply,text:packGuideEvidence(root,reply.text,reply.publication,includeSnippets ? 3000 : 1199)};
       }
       return reply;
       });

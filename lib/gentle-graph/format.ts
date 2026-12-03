@@ -35,17 +35,56 @@ function refs(values: SymbolRef[]): string[] {
   return values.map(r => r.file ? `${r.file}:${r.line}#${r.name}` : r.name);
 }
 
+function withTail(header:string,tail:string[],budget:number){
+  if(!header)return compact(tail,budget);
+  const remaining=budget-Buffer.byteLength(header)-1;
+  const rest=remaining>=3?compact(tail,remaining):"";
+  return rest?`${header}\n${rest}`:header;
+}
+
+export function guideRead({file,start,end}:GuideSource){
+  return `read(${JSON.stringify({path:file,offset:start,limit:end-start+1})})`;
+}
+
 export function formatGuide(g: GuideRecommendation): string {
   return guidePublication(g).text;
 }
 
-export function guidePublication(g: GuideRecommendation) {
+export function planGuideHeader(g: GuideRecommendation) {
   const top=g.recommendedModules.slice(0,3);
-  const rows=top.map(m=>[m.file,m.coordinate,m.caller && "<- "+m.caller,m.associatedTest && "test "+m.associatedTest].filter(Boolean).join(" "));
-  const first=top.find(m=>m.range);
-  const read=first?.range ? "read("+JSON.stringify({path:first.file,offset:first.range.start,limit:first.range.end-first.range.start+1})+")" : "";
-  const guide = compact([
-    ...rows, read,
+  const suffix=top.map(m=>m.testRange?` L${m.testRange.start}-${m.testRange.end}`:"");
+  const rows=top.map((m,i)=>[m.file,m.coordinate,m.caller && `<- ${m.caller}`,
+    m.associatedTest && `test ${m.associatedTest}${suffix[i]}`].filter(Boolean).join(" "));
+  // A test source is at most 256 KiB, so two six-digit bounds suffice.
+  // Reserve this space before I/O so a late exact range cannot evict a row.
+  const slack=top.map((m,i)=>m.range && m.associatedTest ? Math.max(0," L999999-999999".length-suffix[i].length) : 0);
+  const first=top.findIndex(m=>m.range);
+  const owner=top[first];
+  const read=owner?.range ? guideRead({file:owner.file,...owner.range}) : "";
+  const fullBudget=g.subgraph?.length ? 3000 : 1199;
+  const ownerBytes=()=>read?Buffer.byteLength(`${rows[first]}\n${read}`)+slack[first]:0;
+  const bareOwner=ownerBytes()>fullBudget;
+  if(bareOwner){
+    rows[first]=`${owner.file} ${owner.coordinate}`;
+    slack[first]=0;
+  }
+  const headerBudget=Math.min(fullBudget,Math.max(g.subgraph?.length?780:1199,ownerBytes()+4));
+  const kept=rows.map((_,i)=>i);
+  const header=()=>[...kept.map(i=>rows[i]),read].filter(Boolean).join("\n");
+  while(Buffer.byteLength(header())+kept.reduce((n,i)=>n+slack[i],0)>headerBudget){
+    const lastOptional=kept.findLastIndex(i=>i!==first);
+    if(lastOptional<0)break;
+    kept.splice(lastOptional,1);
+  }
+  const head=header();
+  const fits=Buffer.byteLength(head)<=headerBudget;
+  const testRows=fits?kept.filter(i=>(!bareOwner || i!==first) && top[i].range && top[i].associatedTest):[];
+  return {top,rows,kept,read,headerBudget,fullBudget,testRows,head:fits?head:""};
+}
+
+export function guidePublication(g: GuideRecommendation) {
+  const {top,rows,kept,read,headerBudget,fullBudget,head}=planGuideHeader(g);
+  const guide = withTail(head,[
     g.example ? "EXAMPLE: "+g.example : "",
     g.coChanged ? "CO-CHANGED: "+g.coChanged : "",
     ...g.matchingPatterns.map(p => `Reuse ${p.entry} — ${p.guidance}`),
@@ -56,10 +95,13 @@ export function guidePublication(g: GuideRecommendation) {
     ...g.recommendedModules.flatMap(m => [...m.reuseNotes, ...m.boundaries]),
     field("Stale", g.stalePatternsWarning),
     ...(!g.matchingPatterns.length && !g.recommendedModules.length ? g.suggestedPath : [])
-  ], g.subgraph?.length ? 780 : 1199);
+  ], headerBudget);
   const lines=guide.split("\n");
-  const sources:GuideSource[]=top.flatMap((m,i)=>m.range && lines[i]===rows[i] ? [{file:m.file,...m.range,associatedTest:m.associatedTest}] : []);
-  const headerLines=Math.min(lines.length,rows.length+Number(Boolean(read)));
+  const sources:GuideSource[]=kept.flatMap((i,j)=>{
+    const m=top[i];
+    return m.range && lines[j]===rows[i] ? [{file:m.file,...m.range,associatedTest:m.associatedTest,testRange:m.testRange}] : [];
+  });
+  const headerLines=Math.min(lines.length,kept.length+Number(Boolean(read)));
   if (!g.subgraph?.length) return {text:guide,sources,headerLines};
   const blocks = g.subgraph.map(m => compact([
     m.symbol.id + ":" + m.symbol.line,
@@ -67,7 +109,7 @@ export function guidePublication(g: GuideRecommendation) {
       compact([field(label, refs(items).slice(0, 3))],115)),
     m.snippet.split("\n").slice(0,10).join("\n")
   ], 730));
-  return {text:compact([guide, ...blocks], 3000),sources,headerLines};
+  return {text:withTail(guide,blocks,fullBudget),sources,headerLines};
 }
 
 export function formatInspect(matches: InspectResult[]): string {
