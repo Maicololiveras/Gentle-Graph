@@ -75,11 +75,11 @@ function gitFailure(root:string, args:string[], failure:GitFailure):null|string 
   throw new GitScopeError(args[0],failure.code==="ETIMEDOUT" || !!failure.killed);
 }
 
-function gitTextSync(root:string,args:string[],input?:string,timeout=4000):string|null {
+export function gitTextSync(root:string,args:string[],input?:string,timeout=4000,maxBuffer=MAX_OUTPUT):string|null {
   const started=process.env.GENTLE_GRAPH_PROFILE==="1"?performance.now():undefined;
   try {
     return execFileSync(gitExecutable(),args,{cwd:root,encoding:"utf8",windowsHide:true,timeout,
-      maxBuffer:MAX_OUTPUT,input,stdio:[input===undefined?"ignore":"pipe","pipe","pipe"],env:gitEnv()});
+      maxBuffer,input,stdio:[input===undefined?"ignore":"pipe","pipe","pipe"],env:gitEnv()});
   } catch(error) {return gitFailure(root,args,error);}
   finally {if(started!==undefined)profileGit(args,started,"sync");}
 }

@@ -20,8 +20,8 @@ it('keeps verify recovery tools when worker evidence has no fresh read coordinat
   type Hook=(event:{prompt:string;systemPromptOptions:{selectedTools:string[];appendSystemPrompt:string}},ctx:{cwd:string})=>Promise<void>;
   let hook!:Hook;
   extension({registerTool(){},on(name:string,fn:Hook){if(name==='before_agent_start')hook=fn;}} as unknown as Parameters<typeof extension>[0]);
-  const prompt=async(block:string,role:'worker'|'verify')=>{
-    const options={selectedTools:['read','codemode','graph_inspect','graph_impact',...(role==='worker'?['graph_guide']:[])],appendSystemPrompt:''};
+  const prompt=async(block:string,role:'worker'|'verify',guard=false)=>{
+    const options={selectedTools:['read','codemode','graph_inspect','graph_impact',...(role==='worker'?['graph_guide']:[]),...(guard?['graph_guard_diff']:[])],appendSystemPrompt:''};
     await hook({prompt:block,systemPromptOptions:options},{cwd}); return options.appendSystemPrompt;
   };
   const text='a.ts a L1-1 test a.test.ts';
@@ -33,6 +33,14 @@ it('keeps verify recovery tools when worker evidence has no fresh read coordinat
     assert.equal(await prompt(normal,role),read+'\n'+test);
     assert.equal(await prompt(reduced,role),read);
   }
+  const guard='tools.graph_guard_diff({})';
+  await t.test('Verify advertises the guard without an envelope',async()=>{
+    assert.equal(await prompt('', 'verify', true), guard+'\n\n'+hints);
+  });
+  await t.test('Verify advertises the guard with a valid envelope',async()=>{
+    assert.equal(await prompt(normal, 'verify', true), guard+'\n\n'+read+'\n'+test);
+  });
+  assert.equal(await prompt('', 'verify'), hints);
   const mixed=packEvidence(cwd,[text,'a.test.ts a L1-1'].join('\n'),1199);
   fs.appendFileSync(path.join(cwd,'a.ts'),' // worker edit');
   assert.equal(await prompt(mixed,'verify'),['Revalidate a.ts',test,'Use read a.test.ts offset=1 limit=1','',hints].join('\n'));

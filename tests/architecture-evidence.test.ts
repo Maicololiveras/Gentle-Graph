@@ -109,17 +109,18 @@ it("checks staged and unstaged C# references, relative imports and registered he
   const start=performance.now();
   const report=guardDiff(root).text;
   t.diagnostic("diff guard "+(performance.now()-start).toFixed(2)+" ms");
-  assert.match(report,/Boundary: Domain\/Billing.Domain.csproj -> WPF\/Billing.Wpf.csproj/);
-  assert.match(report,/Boundary: Domain\/model.ts -> Infrastructure\/db.ts/);
-  assert.match(report,/Possible duplicate:/);
-  assert.equal(report.split("\n").length,3);
+  assert.deepEqual(report.split("\n").slice(0,3),[
+    "Boundary: Domain/Billing.Domain.csproj -> WPF/Billing.Wpf.csproj",
+    "Boundary: Domain/model.ts -> Infrastructure/db.ts",
+    "Possible duplicate: Domain/model.ts#money; see Domain/money.ts#money"
+  ]);
   git("restore","--staged",project);
   git("restore",project,"Domain/model.ts");
   fs.unlinkSync(path.join(root,"Domain/money.ts"));
   assert.match(guardDiff(root).text,/^Stale pattern:/);
 });
 
-it("hides the diff guard declaration in the orchestrator's regular loadout",t=>{
+it("hides the diff guard declaration in the orchestrator's regular loadout",()=>{
   const tools=new Map();
   extension({on(){},registerTool(tool){tools.set(tool.name,tool);}} as any);
   const guard=tools.get("graph_guard_diff");
@@ -152,13 +153,21 @@ it("reviews an untracked boundary violation and skips ignored files",t=>{
   write("ignored.ts","export const ignored=1;");
   const result=guardDiff(root);
   assert.equal(result.reviewedCount,1);
-  assert.equal(result.partial,false);
+  assert.equal(result.partial,true); // The lexical index has no range for the scalar constant.
   assert.match(result.text,/Boundary: Domain\/model.ts -> Infrastructure\/db.ts/);
+  assert.match(result.text,/some hunks have no indexed symbol range/);
+  assert.doesNotMatch(result.text,/ignored\.ts/);
 });
 
 it("reports unavailable Git evidence as partial",t=>{
   const {root}=fixture(t);
   fs.rmSync(path.join(root,".git"),{recursive:true,force:true});
+  const ceiling=process.env.GIT_CEILING_DIRECTORIES;
+  process.env.GIT_CEILING_DIRECTORIES=path.dirname(root);
+  t.after(()=>{
+    if(ceiling===undefined){delete process.env.GIT_CEILING_DIRECTORIES;}
+    else{process.env.GIT_CEILING_DIRECTORIES=ceiling;}
+  });
   const result=guardDiff(root);
   assert.equal(result.partial,true);
   assert.equal(result.reviewedCount,0);
