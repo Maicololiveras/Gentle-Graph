@@ -19,8 +19,12 @@ Caller and contract coordinates come from a bounded graph of current source.
 Malformed UTF-8 paths from Git are skipped and make the review partial;
 valid paths containing U+FFFD or a leading U+FEFF are retained.
 Follow the evidence labels (for example, import plus call or qualified call)
-when choosing tests. A call inside a nested helper definition alone does not
-establish an exact test range. A **path-only** candidate may need a closer read.
+when choosing tests. For JavaScript and TypeScript, a method row requires a
+statically identified receiver; it does not prove runtime dispatch. The guard
+can follow recognized suite, test, and assertion callbacks and direct local
+helper calls. A helper definition alone does not establish an exact test
+range. Other languages use their graph adapters' call and contract evidence.
+A **path-only** candidate may need a closer read.
 
 The map reports **shown/total** rows discovered. **Partial** means some evidence
 could not be located, read, mapped, or displayed within the guard's limits; the

@@ -260,6 +260,70 @@ it("keeps a test inside an uninvoked registration helper path-only",t=>{
   assert.doesNotMatch(text,/^Test nested\.test\.ts /m);
 });
 
+it("retains executed suite and assertion callbacks but not uninvoked helpers",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  write("suite.test.ts",[
+    'import {parse} from "./changed.ts";',
+    'import {describe, it, test} from "node:test";',
+    'import assert,{throws} from "node:assert/strict";',
+    'describe("suite",()=>{',
+    '  it("throws",()=>{ assert.throws(()=>parse()); });',
+    '  it("named assertion",()=>{ throws(()=>parse()); });',
+    '  it("called helper",()=>{ const helper=()=>parse(); helper(); });',
+    '  it("uncalled helper",()=>{ const helper=()=>parse(); });',
+    '  test.only("focused",()=>parse());',
+    '  test.skip("skipped",()=>parse());',
+    '});',
+    'const register=()=>{ it("never registered",()=>{ parse(); }); };',
+  ].join("\n"));
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  const {text}=read();
+  assert.deepEqual([...text.matchAll(/^Test suite\.test\.ts L(\d+)-(\d+)/gm)].map(match=>match.slice(1)),
+    [["5","5"],["6","6"],["7","7"],["9","9"]]);
+});
+
+it("retains a method caller on the changed receiver, not a same-named property",t=>{
+  const {write,read,commit}=fixture(t);
+  const body="export class Calculator {\n  quote(){return 1;}\n}\n";
+  write("changed.ts",body);
+  write("consumer.ts",[
+    'import {Calculator as Pricing} from "./changed.ts";',
+    'export function invoice(){ const obj = new Pricing(); return obj.quote(); }',
+    'export function decoy(obj:{quote():number}){ return obj.quote(); }',
+    'export function typed(obj:Pricing){ return obj.quote(); }',
+  ].join("\n"));
+  commit();
+  write("changed.ts",body.replace("return 1","return 2"));
+  const {text}=read();
+  assert.match(text,/^Caller consumer\.ts#invoice L2-2 .*Calculator\.quote/m);
+  assert.match(text,/^Caller consumer\.ts#typed L4-4 .*Calculator\.quote/m);
+  assert.doesNotMatch(text,/^Caller consumer\.ts#decoy/m);
+});
+
+it("retains non-JS/TS graph-backed callers and both directions of a public contract",t=>{
+  const {write,read,commit}=fixture(t);
+  const contract="public interface IPricer {\n  int Quote();\n}\n";
+  const implementation="public class Calculator : IPricer {\n  public int Quote(){return 1;}\n  public int Invoice(){return Quote();}\n}\n";
+  write("Contract.cs",contract);
+  write("Calculator.cs",implementation);
+  write("pricing.py","marker = True\n\ndef amount():\n    return 1\n");
+  write("other.py","def fee():\n    return 3\n");
+  write("invoice.py","from pricing import amount\n\ndef total():\n    return amount()\n");
+  write("decoy.py","from pricing import marker\nfrom other import fee as amount\n\ndef total():\n    return amount()\n");
+  commit();
+  write("pricing.py","marker = True\n\ndef amount():\n    return 2\n");
+  write("Calculator.cs",implementation.replace("return 1","return 2"));
+  write("Contract.cs",contract.replace("int Quote();","int Quote(int qty=0);"));
+  const {text}=read();
+  assert.match(text,/^Caller Calculator\.cs#Calculator\.Invoice L3-3/m);
+  assert.match(text,/^Caller invoice\.py#total L3-4 \(import \+ call → amount\)$/m);
+  assert.doesNotMatch(text,/^Caller decoy\.py#/m);
+  assert.match(text,/^Contract Contract\.cs#.*IPricer L1-3/m);
+  assert.match(text,/^Implementation Calculator\.cs#.*Calculator L1-4/m);
+});
+
 it("does not map index hunks onto worktree lines when the staged edit is overwritten",t=>{
   const {git,write,read,commit}=fixture(t);
   const base="export function staged(){return 1;}\nexport function actual(){return 3;}\n";
