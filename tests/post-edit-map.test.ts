@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import {execFileSync} from "node:child_process";
+import childProcess,{execFileSync,type ExecFileSyncOptions} from "node:child_process";
 import fs from "node:fs";
+import {syncBuiltinESMExports} from "node:module";
 import os from "node:os";
 import path from "node:path";
 import {it,type TestContext} from "node:test";
@@ -17,6 +18,21 @@ function fixture(t:TestContext){
   git("config","core.autocrlf","false");
   return {root,git,write,read,commit};
 }
+
+// Exercise the public guard at Git's byte boundary even on Windows, where an
+// ill-formed UTF-8 byte sequence cannot be created as a native filename.
+function interceptGit(t:TestContext,intercept:(args:readonly string[],options:ExecFileSyncOptions)=>Buffer|undefined){
+  const exec=childProcess.execFileSync;
+  const stub=t.mock.method(childProcess,"execFileSync",(file:string,args:readonly string[],options:ExecFileSyncOptions)=>{
+    const output=intercept(args,options);
+    if(output===undefined)return exec(file,args,options);
+    return options.encoding==="utf8"?output.toString("utf8"):output;
+  });
+  syncBuiltinESMExports();
+  t.after(()=>{stub.mock.restore();syncBuiltinESMExports();});
+}
+
+const malformedPath=(prefix:string)=>Buffer.concat([Buffer.from(prefix),Buffer.from([0xff]),Buffer.from(".ts\0")]);
 
 it("maps only current hunk ranges, with caller, contract and exact test evidence",t=>{
   const {git,write,read,commit}=fixture(t);
@@ -49,8 +65,8 @@ it("does not attribute a same-named call to an unrelated import",t=>{
   write("changed.ts",base);
   write("other.ts","export function amount(){return 8;}\n");
   const imports='import {marker} from "./changed.ts";\nimport {amount} from "./other.ts";\n';
-  write("consumer.ts",imports+"export function total(){return marker()+amount();}\n");
-  write("consumer.test.ts",imports+'it("other amount", () => {\n  marker();\n  amount();\n});\n');
+  write("consumer.ts",`${imports}export function total(){return marker()+amount();}\n`);
+  write("consumer.test.ts",`${imports}it("other amount", () => {\n  marker();\n  amount();\n});\n`);
   commit();
   write("changed.ts",base.replace("return 1","return 2"));
 
@@ -79,6 +95,109 @@ it("publishes exact test ranges only for calls to the changed import binding",t=
   assert.doesNotMatch(result.text,/^Test bound\.test\.ts L5-8/m);
 });
 
+it("keeps a test with a never-invoked nested helper path-only",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  write("nested.test.ts",'import {parse} from "./changed.ts";\nit("nested", () => {\n  function helper() { parse(); }\n  const arrow = () => parse();\n  const object = { method() { parse(); } };\n});\n');
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  assert.deepEqual(read(),{
+    text:["No boundary findings in changed files.","Post-edit map: 2/2 shown/total (partial).",
+      "Changed changed.ts#parse L1-1 (public)","Test candidate nested.test.ts (path only; imports changed module → parse)",
+      "Partial review: 1/1 known paths; exact test range unavailable for path-only evidence."].join("\n"),
+    partial:true,reviewedCount:1,
+  });
+});
+
+for(const inventory of ["tracked","untracked","staged","unstaged"]){
+  it(`rejects malformed raw bytes in the ${inventory} inventory without attributing a boundary to a decoy`,t=>{
+    const {root,git,write,read,commit}=fixture(t);
+    fs.mkdirSync(path.join(root,"domain"));
+    fs.mkdirSync(path.join(root,"infrastructure"));
+    write("domain/decoy-\ufffd.ts",'import {load} from "../infrastructure/store.ts";\nexport function decoy(){return load();}\n');
+    write("infrastructure/store.ts","export function load(){return 1;}\n");
+    write("changed.ts","export function changed(){return 1;}\n");
+    commit();
+    write("changed.ts","export function changed(){return 2;}\n");
+    git("add","changed.ts");
+    const before=git("status","--porcelain=v1","-z");
+    let injected=0;
+    interceptGit(t,args=>{
+      if(!args.includes("-z") || (args[0]!=="ls-files" && !args.includes("--name-only")))return;
+      let observed="unstaged";
+      if(args[0]==="ls-files")observed="untracked";
+      else if(args.includes("--cached"))observed="staged";
+      else if(args.includes("HEAD"))observed="tracked";
+      if(observed!==inventory)return;
+      injected++;
+      const valid=inventory==="tracked" || inventory==="staged"?"changed.ts\0":"";
+      return Buffer.concat([malformedPath("domain/decoy-"),Buffer.from(valid)]);
+    });
+    const result=read();
+    assert.equal(injected,1);
+    assert.equal(git("status","--porcelain=v1","-z"),before);
+    assert.deepEqual(result,{
+      text:["Post-edit map: 1/1 shown/total (partial).","Changed changed.ts#changed L1-1 (public)",
+        "Partial review: 1/1 known paths; unrepresentable Git path."].join("\n"),
+      partial:true,reviewedCount:1,
+    });
+  });
+}
+
+it("does not let malformed Git grep paths alias graph candidates, and keeps valid UTF-8 records",t=>{
+  const {write,read,commit}=fixture(t);
+  write("changed.ts","export function parse(){return 1;}\n");
+  const caller=(name:string)=>`import {parse} from "./changed.ts";\nexport function ${name}(){return parse();}\n`;
+  write("decoy-\ufffd.ts",caller("decoy"));
+  write("\ufffd.ts",caller("replacement"));
+  write("\ufeffbom.ts",caller("bom"));
+  write("bom.ts",caller("notBom"));
+  commit();
+  write("changed.ts","export function parse(){return 2;}\n");
+  interceptGit(t,args=>args[0]==="grep"?Buffer.concat([malformedPath("decoy-"),Buffer.from("\ufeffbom.ts\0\ufffd.ts\0")]):undefined);
+  const result=read();
+  assert.deepEqual(result,{
+    text:["No boundary findings in changed files.","Post-edit map: 3/3 shown/total (partial).",
+      "Changed changed.ts#parse L1-1 (public)","Caller \\u{feff}bom.ts#bom L2-2 (import + call → parse)",
+      "Caller \ufffd.ts#replacement L2-2 (import + call → parse)",
+      "Partial review: 1/1 known paths; unrepresentable Git path."].join("\n"),
+    partial:true,reviewedCount:1,
+  });
+});
+
+it("shares one patch deadline and keeps boundary findings for files past it",t=>{
+  const {root,write,read,commit}=fixture(t);
+  fs.mkdirSync(path.join(root,"domain"));
+  fs.mkdirSync(path.join(root,"infrastructure"));
+  for(const file of ["a.ts","b.ts","domain/c.ts"])write(file,"export function old(){return 1;}\n");
+  write("infrastructure/store.ts","export function load(){return 1;}\n");
+  commit();
+  write("a.ts","export function first(){return 2;}\n");
+  write("b.ts","export function second(){return 2;}\n");
+  write("domain/c.ts",'import {load} from "../infrastructure/store.ts";\nexport function third(){return load();}\n');
+  let now=100;
+  t.mock.method(performance,"now",()=>now);
+  const calls:[string,number|undefined][]=[];
+  interceptGit(t,(args,options)=>{
+    const file=args.at(-1);
+    if(!file?.startsWith(":(literal)"))return;
+    calls.push([file.slice(10),options.timeout]);
+    if(file===":(literal)a.ts"){
+      now+=1000;
+      return Buffer.from("@@ -1 +1 @@\n-export function old(){return 1;}\n+export function first(){return 2;}\n");
+    }
+    now+=options.timeout??0;
+    throw Object.assign(new Error("fake patch timeout"),{code:"ETIMEDOUT"});
+  });
+  const result=read();
+  assert.deepEqual(calls,[["a.ts",1500],["b.ts",500]]);
+  assert.deepEqual(result,{
+    text:["Boundary: domain/c.ts -> infrastructure/store.ts","Post-edit map: 1/1 shown/total (partial).",
+      "Changed a.ts#first L1-1 (public)","Partial review: 3/3 known paths; worktree patch deadline reached."].join("\n"),
+    partial:true,reviewedCount:3,
+  });
+});
+
 it("keeps the boundary finding for a valid filename containing U+FFFD",t=>{
   const {root,write,read,commit}=fixture(t);
   fs.mkdirSync(path.join(root,"domain"));
@@ -91,6 +210,7 @@ it("keeps the boundary finding for a valid filename containing U+FFFD",t=>{
   const result=read();
   assert.equal(result.reviewedCount,1);
   assert.match(result.text,/^Boundary: domain\/actual-\ufffd\.ts -> infrastructure\/store\.ts$/m);
+  assert.match(result.text,/^Changed domain\/actual-\ufffd\.ts#amount L2-2 \(public\)$/m);
 });
 
 it("does not clear a boundary review when a changed source is too large to inspect",t=>{

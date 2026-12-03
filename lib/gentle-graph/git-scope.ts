@@ -75,13 +75,38 @@ function gitFailure(root:string, args:string[], failure:GitFailure):null|string 
   throw new GitScopeError(args[0],failure.code==="ETIMEDOUT" || !!failure.killed);
 }
 
-export function gitTextSync(root:string,args:string[],input?:string,timeout=4000,maxBuffer=MAX_OUTPUT):string|null {
+function gitBufferSync(root:string,args:string[],input?:string,timeout=4000,maxBuffer=MAX_OUTPUT):Buffer|null {
   const started=process.env.GENTLE_GRAPH_PROFILE==="1"?performance.now():undefined;
   try {
-    return execFileSync(gitExecutable(),args,{cwd:root,encoding:"utf8",windowsHide:true,timeout,
+    return execFileSync(gitExecutable(),args,{cwd:root,windowsHide:true,timeout,
       maxBuffer,input,stdio:[input===undefined?"ignore":"pipe","pipe","pipe"],env:gitEnv()});
-  } catch(error) {return gitFailure(root,args,error);}
+  } catch(error) {return gitFailure(root,args,error)===null?null:Buffer.alloc(0);}
   finally {if(started!==undefined)profileGit(args,started,"sync");}
+}
+
+export function gitTextSync(root:string,args:string[],input?:string,timeout=4000,maxBuffer=MAX_OUTPUT):string|null {
+  return gitBufferSync(root,args,input,timeout,maxBuffer)?.toString("utf8")??null;
+}
+
+const gitPathDecoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+
+// Only for Git commands that emit a NUL-delimited path list. Decode records
+// independently so an invalid path neither aliases a valid one nor hides it.
+export function gitStrictPathsSync(root:string,args:string[],input?:string,timeout=4000){
+  const raw=gitBufferSync(root,args,input,timeout);
+  if(raw===null)return null;
+  const paths:string[]=[];
+  let malformed=false;
+  for(let start=0;start<raw.length;){
+    const nul=raw.indexOf(0,start);
+    if(nul===-1){malformed=true;break;}
+    if(nul>start){
+      try {paths.push(gitPathDecoder.decode(raw.subarray(start,nul)));}
+      catch {malformed=true;}
+    }
+    start=nul+1;
+  }
+  return {paths,malformed};
 }
 
 export function gitPathsSync(root:string,args:string[],_grep=false,input?:string,timeout=4000):string[]|null{
@@ -240,6 +265,11 @@ export function gitGrepFilesSync(root:string,literal:string|string[],maxFiles=80
   const args=ignoreCase ? ["grep","-i",...grepArgs.slice(1)] : grepArgs;
   const rows=gitTextSync(root,args,terms.join("\n")+"\n",timeout);
   return rows?.split("\0").filter(isIndexableFile).slice(0,maxFiles)??null;
+}
+
+export function gitStrictGrepFilesSync(root:string,terms:string[],maxFiles:number,timeout:number){
+  const result=gitStrictPathsSync(root,grepArgs,terms.join("\n")+"\n",timeout);
+  return result && {paths:result.paths.filter(isIndexableFile).slice(0,maxFiles),malformed:result.malformed};
 }
 
 // Read the worktree once for both the target and the reverse-import projection.

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {detectArchitecture} from "./arch-detector.ts";
-import {gitPathsSync} from "./git-scope.ts";
+import {gitStrictPathsSync} from "./git-scope.ts";
 import {isIndexableFile,parseSourceFile,resolveImport} from "./languages/registry.ts";
 import {loadArchGuide} from "./store.ts";
 import {postEditMap,safeGitPath,sourceLimit,mapFileLimit,type Source} from "./diff-map.ts";
@@ -25,12 +25,15 @@ export function guardDiff(projectRoot:string) {
   const reasons=new Set<string>();
   function inventory(label:string,args:string[]){
     try {
-      const files=gitPathsSync(root,args);
-      if(files!==null)return files.filter(file=>{
-        if(safeGitPath(file))return true;
-        reasons.add("unrepresentable Git path");
-        return false;
-      });
+      const result=gitStrictPathsSync(root,args);
+      if(result){
+        if(result.malformed)reasons.add("unrepresentable Git path");
+        return result.paths.filter(file=>{
+          if(safeGitPath(file))return true;
+          reasons.add("unrepresentable Git path");
+          return false;
+        });
+      }
     }catch{/* Keep the other inventories available. */}
     reasons.add(`${label} unavailable`);
     return [];

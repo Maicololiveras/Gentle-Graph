@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import {gitGrepFilesSync,gitTextSync} from "./git-scope.ts";
+import {gitStrictGrepFilesSync,gitTextSync} from "./git-scope.ts";
 import {isIndexableFile,isTestFile,parseSourceFile,resolveImport} from "./languages/registry.ts";
 import {workspaceCompiler} from "./languages/typescript.ts";
 import type * as TS from "typescript";
@@ -10,7 +10,7 @@ import type {CodeSymbol,GraphIndex} from "./types.ts";
 
 export const sourceLimit=256*1024;
 export const mapFileLimit=12;
-const candidateLimit=24, targetLimit=12, symbolLimit=2048, mapBudget=1200;
+const candidateLimit=24, targetLimit=12, symbolLimit=2048, mapBudget=1200, patchBudgetMs=1500;
 export type Source={body:string;node:ParsedFile};
 type Range=[start:number,end:number];
 type LocalFile=(root:string,file:string)=>fs.Stats|undefined;
@@ -22,19 +22,19 @@ export function safeGitPath(file:string){
     file.split("/").every(part=>part && part!=="." && part!=="..");
 }
 
-// A decoded replacement character is ambiguous only for exact map claims.
-// Keep valid filenames in the legacy boundary inventory.
-const mapSafeGitPath=(file:string)=>safeGitPath(file) && !file.includes("\ufffd");
-
-function patchRanges(root:string,file:string,lines:string[],reasons:Set<string>):Range[]{
+function patchRanges(root:string,file:string,lines:string[],reasons:Set<string>,deadline:number):Range[]{
+  const timeout=Math.floor(deadline-performance.now());
+  const expired=()=>{reasons.add("worktree patch deadline reached");return [];};
+  if(timeout<1)return expired(); // A zero Git timeout would be unlimited.
   let patch:string|null|undefined;
   try {
     // NUL-delimited inventories supply the path. A literal, single-file pathspec
     // avoids interpreting Git's quoted patch headers or pathspec metacharacters.
     patch=gitTextSync(root,["diff","--relative","--no-renames","--no-ext-diff","--no-textconv",
       "--no-color","--word-diff=none","--submodule=short","--output-indicator-new=+","--output-indicator-old=-",
-      "--unified=0","--inter-hunk-context=0","HEAD","--",`:(literal)${file}`],undefined,1500,512*1024);
-  }catch{/* Report failed, timed-out and oversized patches the same way. */}
+      "--unified=0","--inter-hunk-context=0","HEAD","--",`:(literal)${file}`],undefined,timeout,512*1024);
+  }catch{/* Report failed, timed-out and oversized patches below. */}
+  if(performance.now()>=deadline)return expired();
   if(patch==null){reasons.add("worktree patch unavailable");return [];}
   const rows=patch.split("\n");
   const invalid=()=>{reasons.add("worktree patch does not match source");return [];};
@@ -91,6 +91,8 @@ function jsTests(root:string,file:string,body:string,target:CodeSymbol,paths:Set
   }
   if(!bindings.size)return [];
   function usesBinding(node:TS.Node):true|undefined {
+    // A definition inside a test does not prove a call from the test body.
+    if(ts!.isFunctionLike(node) || ts!.isClassLike(node))return;
     if(ts!.isCallExpression(node) && ts!.isIdentifier(node.expression)){
       const binding=checker.getSymbolAtLocation(node.expression);
       if(binding && bindings.has(binding))return true;
@@ -127,14 +129,18 @@ function candidateGraph(root:string,targets:CodeSymbol[],sources:Map<string,Sour
       else reasons.add("graph search term skipped");
     }
   }
-  let hits:string[]|null|undefined;
-  try {if(terms.size)hits=gitGrepFilesSync(root,[...terms],candidateLimit+1,1800);}catch{/* Report missing graph evidence below. */}
+  let hits:string[]|undefined;
+  try {
+    const result=terms.size?gitStrictGrepFilesSync(root,[...terms],candidateLimit+1,1800):null;
+    if(result?.malformed)reasons.add("unrepresentable Git path");
+    hits=result?.paths;
+  }catch{/* Report missing graph evidence below. */}
   if(!hits)reasons.add("graph search unavailable");
   if((hits?.length??0)>candidateLimit)reasons.add("graph candidate limit reached");
   const read=new Map<string,Source>();
   for(const file of new Set([...targets.map(s=>s.file),...(hits??[]).slice(0,candidateLimit)])){
     try {
-      const stat=mapSafeGitPath(file)?localFile(root,file):undefined;
+      const stat=safeGitPath(file)?localFile(root,file):undefined;
       if(!stat || stat.size>sourceLimit)throw new Error("candidate unavailable");
       const cached=sources.get(file);
       const body=cached?.body??fs.readFileSync(path.join(root,file),"utf8");
@@ -213,8 +219,8 @@ export function postEditMap(root:string,changed:string[],untracked:Set<string>,s
   const targets:CodeSymbol[]=[];
   const sourcePaths=changed.filter(isIndexableFile);
   if(sourcePaths.length>mapFileLimit)reasons.add("changed source map limit reached");
+  const patchDeadline=performance.now()+patchBudgetMs;
   for(const file of sourcePaths.slice(0,mapFileLimit)){
-    if(!mapSafeGitPath(file)){reasons.add("unrepresentable map path");continue;}
     const source=sources.get(file);
     if(!source){
       reasons.add(fs.existsSync(path.join(root,file))?"worktree source range unavailable":"deleted or missing source has no current range");
@@ -225,7 +231,7 @@ export function postEditMap(root:string,changed:string[],untracked:Set<string>,s
     if(lines.at(-1)==="")lines.pop();
     let ranges:Range[];
     if(untracked.has(file))ranges=lines.length?[[1,lines.length]]:[];
-    else ranges=patchRanges(root,file,lines,reasons);
+    else ranges=patchRanges(root,file,lines,reasons,patchDeadline);
     // Prefix counts avoid scanning every hunk for every symbol.
     const covered=new Uint32Array(lines.length+1);
     for(const [start,end] of ranges)covered.fill(1,start,end+1);
