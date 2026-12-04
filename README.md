@@ -62,7 +62,7 @@ SvelteKit limitations: virtual modules (`$app/*`, `$env/*`, `$service-worker`) r
 
 A guide or impact response can include one `CO-CHANGED` path when two files changed together in at least two of the last 30 commits. The engine skips bulk changes involving more than 64 paths. The count describes historical edits; static callers and dependencies are reported separately. For a creation request, `EXAMPLE` identifies a short registered or reuse-annotated file in the requested scope.
 
-The verify overlay includes `graph_guard_diff`. It compares tracked worktree and staged changes to HEAD, checks domain imports and .NET project references, and looks for helpers that coincide with registered patterns or patterns whose files disappeared. It returns at most three findings. The post-edit map connects changed lines to symbols, callers, contracts, and tests. Regular untracked source files are mapped without staging; ignored files are excluded. The guard is hidden from the regular orchestrator declaration list and can be invoked through codemode.
+The `gentle-ai-verify` overlay includes `graph_guard_diff`. It compares tracked worktree and staged changes to HEAD, checks domain imports and .NET project references, and looks for helpers that coincide with registered patterns or patterns whose files disappeared. It returns at most three findings. The post-edit map connects changed lines to symbols, callers, contracts, and tests. Regular untracked source files are mapped without staging; ignored files are excluded. The guard is hidden from the regular orchestrator declaration list and can be invoked through codemode.
 
 ## Indexing and storage
 

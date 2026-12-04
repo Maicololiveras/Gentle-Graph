@@ -7,14 +7,19 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 const cli = fileURLToPath(new URL('../scripts/setup-subagents.mjs', import.meta.url));
-const overlay = fs.readFileSync(new URL('../.pi/gentle-ai/tools.json', import.meta.url), 'utf8');
+const rules = JSON.parse(fs.readFileSync(new URL('../.pi/gentle-ai/tools.json', import.meta.url), 'utf8'));
+const overlay = {
+  'gentle-ai-explore': rules['gentle-ai-explore'],
+  'gentle-ai-worker': rules['gentle-ai-worker'],
+  'gentle-ai-verify': rules['gentle-ai-verify'],
+};
 function fixture(t: {after(fn: () => void): void}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-setup-'));
   t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
   const env = {...process.env, HOME:dir, USERPROFILE:dir, GENTLE_PI_CONFIG_HOME:'', GENTLE_SHELL_PREFIX:'', GENTLE_SHELL_CONFIG_HOME:''};
   const run = (...args: string[]) => spawnSync(process.execPath, [cli,...args], {env, encoding:'utf8'});
   const target = (home: string) => path.join(home,'agent-overlays.d','gentle-graph.json');
-  const check = (home: string, ...args: string[]) => {const r=run(...args); assert.equal(r.status,0,r.stderr); assert.equal(fs.readFileSync(target(home),'utf8'),overlay);};
+  const check = (home: string, ...args: string[]) => {const r=run(...args); assert.equal(r.status,0,r.stderr); assert.deepEqual(JSON.parse(fs.readFileSync(target(home),'utf8')),overlay);};
   return {dir,env,target,run,check};
 }
 
