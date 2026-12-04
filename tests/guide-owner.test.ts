@@ -197,8 +197,9 @@ it('only resolves test ranges for rows that survive the publication budget',t=>{
   const original=fs.readFileSync;
   const readTests=new Set<string>();
   const names=new Set(cases.map(([stem])=>`${stem}.test.ts`));
+  const canonicalRoot=fs.realpathSync.native(root);
   fs.readFileSync=((...args:Parameters<typeof original>)=>{
-    const name=path.relative(root,String(args[0])).split(path.sep).join('/');
+    const name=path.relative(canonicalRoot,String(args[0])).split(path.sep).join('/');
     if(names.has(name) && new Error().stack?.includes('guideSyntax'))readTests.add(name);
     return original(...args);
   }) as typeof original;
