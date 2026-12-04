@@ -1,4 +1,48 @@
-import type { GuideSource, GuideRecommendation, ImpactResult, InspectResult, PatternEntry, SymbolRef } from "./types.ts";
+import type { GuideSource, GuideRecommendation, ImpactResult, InspectResult, PatternEntry, QueryRelationships, QueryTrace, SymbolRef } from "./types.ts";
+
+type DisplayRow = {text:string; counted:boolean};
+const row = (text:string, counted=true):DisplayRow => ({text,counted});
+const coverageText=(shown:number,total:number,reasons:readonly string[])=>reasons.length
+  ? `${shown} detected · total unknown · analysis-partial: ${reasons.join(", ")}`
+  : `${shown}/${total} · output-budget`;
+
+export function formatQueryTrace(trace:QueryTrace):string {
+  const checkout=trace.checkout;
+  const identity=checkout?.kind==="branch" ? `${checkout.branch}@${checkout.head.slice(0,7)}`
+    : checkout?.kind==="detached" ? `detached@${checkout.head.slice(0,7)}`
+    : checkout?.kind ?? "unknown";
+  const dirty=checkout && "dirty" in checkout
+    ? ` [${checkout.dirty==="unknown" ? "dirty: unknown" : checkout.dirty}]` : "";
+  return [`Checkout: ${identity}${dirty}`,trace.index ? `index: ${trace.index}` : "",trace.cacheHit ? "cache-hit" : ""].filter(Boolean).join(" · ");
+}
+
+/** Count only records actually admitted; diagnostic/header rows do not count. */
+function publish(prefix:string[], rows:DisplayRow[], budget:number, trace:QueryTrace, shown=0, omitted=0, suffix="", clipped=false):string {
+  const bytes=(text:string)=>Buffer.byteLength(text);
+  const allowance=budget-(suffix?bytes(suffix)+1:0);
+  const visible:string[]=[];
+  let size=0;
+  for(const line of prefix.filter(Boolean)){
+    const cost=bytes(line)+Number(visible.length>0);
+    if(size+cost>allowance){clipped=true;continue;}
+    visible.push(line);size+=cost;
+  }
+  const material=rows.filter(r=>r.text);
+  const total=shown+omitted+material.reduce((n,r)=>n+Number(r.counted),0);
+  const all=[...visible,...material.map(r=>r.text),suffix].filter(Boolean).join("\n");
+  const reasons=[...new Set(trace.partialReasons ?? [])];
+  if(!reasons.length && !omitted && !clipped && bytes(all)<=budget)return all;
+  const coverage=(count:number)=>coverageText(count,total,reasons);
+  const reserve=bytes(coverage(total))+1;
+  for(const r of material){
+    const cost=bytes(r.text)+Number(visible.length>0);
+    if(size+cost+reserve>allowance)break;
+    visible.push(r.text);size+=cost;shown+=Number(r.counted);
+  }
+  const footer=coverage(shown);
+  if(size+bytes(footer)+Number(visible.length>0)<=allowance)visible.push(footer);
+  return [...visible,suffix].filter(Boolean).join("\n");
+}
 
 function compact(lines: string[], limit: number): string {
   const text = lines.filter(Boolean).join("\n");
@@ -46,8 +90,8 @@ export function guideRead({file,start,end}:GuideSource){
   return `read(${JSON.stringify({path:file,offset:start,limit:end-start+1})})`;
 }
 
-export function formatGuide(g: GuideRecommendation): string {
-  return guidePublication(g).text;
+export function formatGuide(g: GuideRecommendation, trace?:QueryTrace): string {
+  return guidePublication(g,trace).text;
 }
 
 export function planGuideHeader(g: GuideRecommendation) {
@@ -82,9 +126,38 @@ export function planGuideHeader(g: GuideRecommendation) {
   return {top,rows,kept,read,headerBudget,fullBudget,testRows,head:fits?head:""};
 }
 
-export function guidePublication(g: GuideRecommendation) {
+export interface GuidePublication {
+  sources:GuideSource[];
+  headerLines:number;
+  detectedRows?:number;
+}
+
+export function guideTraceReserve(text:string, publication:GuidePublication, trace:QueryTrace):number {
+  const count=publication.detectedRows ?? text.split("\n").length;
+  const footer=coverageText(count,count,[...new Set(trace.partialReasons ?? [])]);
+  return Buffer.byteLength(`${formatQueryTrace(trace)}\n${footer}\n`);
+}
+
+/** Add traceability after the legacy evidence packer decided which coordinates fit. */
+export function formatPackedGuide(original:string, packed:string, publication:GuidePublication|undefined, trace:QueryTrace, budget:number):string {
+  const originalRows=original.split("\n");
+  const packedRows=packed.split("\n");
+  const expectedHead=publication?.headerLines ?? 0;
+  const readIndex=publication?.sources[0] ? packedRows.indexOf(guideRead(publication.sources[0])) : -1;
+  const haveHead=readIndex>=0?readIndex+1:Math.min(expectedHead,packedRows.length);
+  const evidence=packedRows.find(line=>line.startsWith("GG-EVIDENCE/1 ")) ?? "";
+  const content=(line:string)=>Boolean(line && line!=="…" && !line.startsWith("GG-EVIDENCE/1 ") && !line.startsWith("read("));
+  const header=packedRows.slice(0,haveHead);
+  const shown=header.filter(content).length;
+  const tail=packedRows.slice(haveHead).filter(content);
+  const omitted=Math.max(0, (publication?.detectedRows ?? originalRows.filter(content).length)-shown-tail.length);
+  return publish([...header,formatQueryTrace(trace)],tail.map(line=>row(line)),budget,trace,shown,omitted,evidence,
+    originalRows.includes("…") || packedRows.includes("…"));
+}
+
+export function guidePublication(g: GuideRecommendation, trace?:QueryTrace) {
   const {top,rows,kept,read,headerBudget,fullBudget,head}=planGuideHeader(g);
-  const guide = withTail(head,[
+  const tail=[
     g.example ? "EXAMPLE: "+g.example : "",
     g.coChanged ? "CO-CHANGED: "+g.coChanged : "",
     ...g.matchingPatterns.map(p => `Reuse ${p.entry} — ${p.guidance}`),
@@ -95,21 +168,60 @@ export function guidePublication(g: GuideRecommendation) {
     ...g.recommendedModules.flatMap(m => [...m.reuseNotes, ...m.boundaries]),
     field("Stale", g.stalePatternsWarning),
     ...(!g.matchingPatterns.length && !g.recommendedModules.length ? g.suggestedPath : [])
-  ], headerBudget);
+  ];
+  const guide = withTail(head,tail,headerBudget);
   const lines=guide.split("\n");
   const sources:GuideSource[]=kept.flatMap((i,j)=>{
     const m=top[i];
     return m.range && lines[j]===rows[i] ? [{file:m.file,...m.range,associatedTest:m.associatedTest,testRange:m.testRange}] : [];
   });
   const headerLines=Math.min(lines.length,kept.length+Number(Boolean(read)));
-  if (!g.subgraph?.length) return {text:guide,sources,headerLines};
+  const detail=(text:string,blocks:string[]=[])=>{
+    const tailCount=[...tail,...blocks].flatMap(s=>s.split("\n")).filter(line=>line && line!=="…").length;
+    const publication={sources,headerLines,detectedRows:top.length+tailCount};
+    return {...publication,text:trace?formatPackedGuide(text,text,publication,trace,fullBudget):text};
+  };
+  if (!g.subgraph?.length) return detail(guide);
   const blocks = g.subgraph.map(m => compact([
     m.symbol.id + ":" + m.symbol.line,
     ...[["Calls", m.callees], ["Called by", m.callers], ["Implemented by", m.implementations ?? []]].map(([label, items]: [string, SymbolRef[]]) =>
       compact([field(label, refs(items).slice(0, 3))],115)),
     m.snippet.split("\n").slice(0,10).join("\n")
   ], 730));
-  return {text:withTail(guide,blocks,fullBudget),sources,headerLines};
+  return detail(withTail(guide,blocks,fullBudget),blocks);
+}
+
+function relationshipRows(relationships?:QueryRelationships):DisplayRow[] {
+  if(!relationships)return [];
+  const paths=relationships.paths.map(steps=>row(`${steps.length===1?"Direct":"Indirect"}: ${steps.map(link=>
+    `${link.file}${link.evidence==="resolved"?`:${link.line}`:""}#${link.caller} → ${link.callee} [${link.evidence}]`).join(" ↣ ")}`));
+  return [...paths,...relationships.context.map(link=>row(`Context (${link.kind}): ${link.file}${link.line===undefined?"":`:${link.line}`}${link.name?` ${link.name}`:""}`))];
+}
+
+export function formatDetailedInspect(matches:InspectResult[], trace:QueryTrace=matches[0]?.trace ?? {}):string {
+  const first=matches[0];
+  const prefix=[formatQueryTrace(trace)];
+  if(!first)return publish([...prefix,"No matching symbols."],[],3000,trace);
+  if(first.alternatives)return publish([...prefix,"Ambiguous symbol. Inspect one file#symbol:"],first.alternatives.map(x=>row(x)),3000,trace);
+  const rows=matches.flatMap(m=>m.literalReference
+    ? [row(`Literal ${m.literalReference.name} ${m.symbol.file}:${m.literalReference.line} in ${m.symbol.name} L${m.symbol.line}-${m.symbol.endLine}`)]
+    : [row(`${m.symbol.file}:${m.symbol.line}  ${m.symbol.signature}`), ...relationshipRows(m.relationships),
+        ...(m.implementations ?? []).map(x=>row(`Implemented by: ${refs([x])[0]}`)),
+        ...m.callees.map(x=>row(`Callee (target): ${refs([x])[0]}`)),
+        ...(m.evidence ?? []).filter(s=>s.role!=="Binding").map(s=>row(`Evidence (${s.role}): ${s.file}:${s.line} → ${[...(s.via ?? []),s.text ?? s.qualified ?? s.target].join(" → ")}`)),
+        ...m.snippet.split("\n").filter((line,i)=>i!==0 || line.replace(/^\d+:\s*/, "").trim()!==m.symbol.signature).map(x=>row(x,false))]);
+  return publish(prefix,rows,3000,trace);
+}
+
+export function formatDetailedImpact(i:ImpactResult, trace:QueryTrace=i.trace ?? {}):string {
+  const prefix=[formatQueryTrace(trace)];
+  if(i.alternatives)return publish([...prefix,"Ambiguous symbol. Use one file#symbol:"],i.alternatives.map(x=>row(x)),2000,trace);
+  return publish([...prefix,i.target],[...relationshipRows(i.relationships),
+    ...(i.dependencyTests ?? i.relatedTests).map(x=>row(`Test dependency (static): ${x}`)),
+    ...(i.namedTests ?? []).map(x=>row(`Test candidate (name only): ${x}`)),
+    ...i.affectedFiles.map(x=>row(`File: ${x}`)),
+    ...(i.coChanged?[row(`CO-CHANGED: ${i.coChanged}`)]:[]),
+    ...i.affectedPatterns.map(x=>row(`Pattern: ${x.entry}`))],2000,trace);
 }
 
 export function formatInspect(matches: InspectResult[]): string {

@@ -7,6 +7,10 @@ import {projectionArgs,projectionPattern} from "./git-projection.ts";
 import { promisify } from "node:util";
 import {readTrackedIndexPaths} from "./git-index-paths.ts";
 import { isIndexableFile, sourceExtensions } from "./languages/registry.ts";
+import {nativeHead} from "./git-head.ts";
+import {checkoutFromStatus} from "./checkout-context.ts";
+import type {CheckoutContext, CheckoutDirty} from "./types.ts";
+import type {WorkerReply} from "./query-session.ts";
 
 const run = promisify(execFile);
 const MAX_OUTPUT = 32 * 1024 * 1024;
@@ -38,6 +42,19 @@ function gitExecutable(){
 }
 
 type Inventory = { files:string[]; untracked:string[]; dirty?:string[] };
+const inventoryCheckouts=new WeakMap<Inventory,CheckoutContext>();
+export function inventoryCheckout(inventory:Inventory|null):CheckoutContext|undefined {
+  return inventory ? inventoryCheckouts.get(inventory) : undefined;
+}
+function observeInventory(inventory:Inventory, checkout:CheckoutContext):Inventory {
+  inventoryCheckouts.set(inventory,checkout);
+  return inventory;
+}
+
+export function checkoutAtRoot(root:string,dirty:CheckoutDirty="unknown",layout=rootLayout(root)):CheckoutContext {
+  const head=nativeHead(layout);
+  return checkoutFromStatus(head?.head,head?.branch??"(detached)",dirty);
+}
 type GitFailure = { code?:string|number; status?:number; killed?:boolean; stderr?:string|Buffer };
 export class GitScopeError extends Error {
   readonly timedOut:boolean;
@@ -221,14 +238,16 @@ export function gitWorkspaceInventory(root: string): Inventory | null {
     const staged = gitPathsSync(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "--", "."]);
     if (!nativeIndexStillCurrent()) return fallback();
     if (untracked && staged && remaining) {
-      return {files: untracked.length ? tracked.concat(untracked) : tracked, untracked, dirty: [...new Set([...staged,...remaining,...untracked])].filter(isIndexableFile)};
+      const changed=[...new Set([...staged,...remaining,...untracked])];
+      return observeInventory({files: untracked.length ? tracked.concat(untracked) : tracked, untracked, dirty:changed.filter(isIndexableFile)},
+        checkoutAtRoot(root,changed.length ? "dirty" : "clean",layout));
     }
   }
-  const inventory=inventoryFromStatus(root,tracked);
+  const inventory=inventoryFromStatus(root,tracked,layout);
   // Do not combine status rows with paths decoded from a replaced index.
   return inventory && !nativeIndexStillCurrent()?fallback():inventory;
 }
-function inventoryFromStatus(root:string,tracked:string[]):Inventory|null{
+function inventoryFromStatus(root:string,tracked:string[],layout:GitLayout):Inventory|null{
   // The native decoder proved this is a worktree root. Omit the pathspec
   // so normal status can use Git's untracked cache; expand only collapsed rows.
   const status=(untracked:"normal"|"all")=>gitPathsSync(root,["status","--porcelain=v1","-z","--no-renames",`--untracked-files=${untracked}`]);
@@ -241,7 +260,8 @@ function inventoryFromStatus(root:string,tracked:string[]):Inventory|null{
     if (row.startsWith("?? ")) untracked.push(file);
     if (isIndexableFile(file)) dirty.add(file);
   }
-  return {files: untracked.length ? untracked.concat(tracked) : tracked, untracked, dirty:[...dirty]};
+  return observeInventory({files: untracked.length ? untracked.concat(tracked) : tracked, untracked, dirty:[...dirty]},
+    checkoutAtRoot(root,rows.length ? "dirty" : "clean",layout));
 }
 
 export function gitListIndexableFilesSync(root:string){
@@ -321,7 +341,8 @@ export interface GitSnapshot {
   projection?: string[];
   greps:Map<string,string[]>;
   firstQuery?:string;
-  results:Map<string,{text:string;mode:string;indexed:number;partial:boolean}>;
+  checkout:CheckoutContext;
+  results:Map<string,Omit<WorkerReply,"cacheHit">>;
   checkedAt:number;
   markers:string[];
   stamp:string;
@@ -361,25 +382,18 @@ async function metadata(files:string[]):Promise<string>{
 
 export type ScopeProfile = (phase:string,startedAt:number,detail?:string)=>void;
 
-function looseHeadOid(layout:GitLayout){
-  try{
-    const head=fs.readFileSync(path.join(layout.dir,"HEAD"),"utf8").trimEnd();
-    const oid=head.startsWith("ref: ")?fs.readFileSync(path.join(layout.common,head.slice(5)),"utf8").trimEnd():head;
-    if(/^[0-9a-f]{40}$/.test(oid))return oid;
-  }catch{/* Let Git handle refs not available as loose files. */}
-}
-
-async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],untracked:string[],staged:string[],changedOnDisk:string[],profile?:ScopeProfile):Promise<[GitSnapshot,Inventory]|undefined>{
+async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],untracked:string[],staged:string[],changedOnDisk:string[],checkoutDirty:CheckoutDirty,profile?:ScopeProfile):Promise<[GitSnapshot,Inventory]|undefined>{
   const started=profile?performance.now():0;
   const markers=controlFiles(root,layout);
-  const oid=looseHeadOid(layout);
-  if(oid){
+  const head=nativeHead(layout,true);
+  if(head){
+    const checkout=checkoutFromStatus(head.head,head.branch??"(detached)",checkoutDirty);
     const changed=[...new Set([...untracked,...staged,...changedOnDisk])].filter(f=>!f.startsWith(".gentle-graph/") || f===".gentle-graph/guide.json");
     markers.push(...changed.map(f=>path.join(root,f)));
     const stamp=await metadata(markers);
-    const key=createHash("sha256").update(oid).update(JSON.stringify(changed)).update(stamp).digest("hex");
+    const key=createHash("sha256").update(head.head).update(JSON.stringify(changed)).update(stamp).digest("hex");
     const inventory={files:[...files,...untracked],untracked};
-    const state:GitSnapshot={root,key,dirty:changed.filter(isIndexableFile),inventory,greps:new SessionCache(),results:new SessionCache(),checkedAt:Date.now(),markers,stamp};
+    const state:GitSnapshot={root,key,checkout,dirty:changed.filter(isIndexableFile),inventory,greps:new SessionCache(),results:new SessionCache(),checkedAt:Date.now(),markers,stamp};
     layouts.set(root,layout);
     profile?.("snapshot",started);
     return [state,inventory];
@@ -406,7 +420,7 @@ async function prepareWindowsGuideScope(root:string,layout:GitLayout,tracked:str
   }
   // When HEAD needs Git (for example a packed branch ref), porcelain v2
   // supplies both branch identity and changed paths. Do not start a different plan.
-  if(!looseHeadOid(layout))return fromGit();
+  if(!nativeHead(layout,true))return fromGit();
   // The fast proof does not interpret ignores. An unfamiliar entry, even
   // node_modules, delegates to Git; do not spawn a staged diff before it.
   const clean=tracked.length<=5000 && await onlyTrackedEntries(root,tracked);
@@ -418,7 +432,9 @@ async function prepareWindowsGuideScope(root:string,layout:GitLayout,tracked:str
     profile?.("plan",planStart,"guide-metadata");
     const staged=await requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."]);
     if(staged){
-      const prepared=await snapshotFromChanges(root,layout,worktree.files,[],staged,worktree.changed,profile);
+      // Metadata candidates can also be inconclusive; a staged diff is proof.
+      const dirty=staged.length ? "dirty" : worktree.changed.length ? "unknown" : "clean";
+      const prepared=await snapshotFromChanges(root,layout,worktree.files,[],staged,worktree.changed,dirty,profile);
       if(prepared)return prepared;
     }
   }else{
@@ -427,7 +443,7 @@ async function prepareWindowsGuideScope(root:string,layout:GitLayout,tracked:str
     if(rows){
       const untracked:string[]=[], modified:string[]=[];
       for(const row of rows)(row.startsWith("?? ")?untracked:modified).push(row.slice(3));
-      const prepared=await snapshotFromChanges(root,layout,tracked,untracked,[],modified,profile);
+      const prepared=await snapshotFromChanges(root,layout,tracked,untracked,[],modified,rows.length ? "dirty" : "clean",profile);
       if(prepared)return prepared;
     }
   }
@@ -466,7 +482,7 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
       ]);
       const search=untracked?.some(isIndexableFile)?await searchFiles(false):trackedSearch;
       if(untracked && search){
-        const state=await snapshotFromChanges(root,layout,tracked,untracked,[],search.hits,profile);
+        const state=await snapshotFromChanges(root,layout,tracked,untracked,[],search.hits,"unknown",profile);
         if(state){
           const [snapshot]=state;
           snapshot.dirty=[];
@@ -494,7 +510,8 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
           requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."])
         ]);
         if(!changed || !untracked || !staged)return;
-        return snapshotFromChanges(root,layout,tracked,untracked,staged,changed,profile);
+        return snapshotFromChanges(root,layout,tracked,untracked,staged,changed,
+          untracked.length || staged.length || changed.length ? "dirty" : "clean",profile);
       };
       if(!inspectTerm && !impact)return prepareWindowsGuideScope(root,layout,tracked,profile);
       // A single unqualified lowercase-initial name is the first literal of
@@ -543,7 +560,8 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
       const {files,suspects}=verified;
       const changedOnDisk=suspects.length ? await requireGitPaths(root,["diff-files","--name-only","--no-renames","-z","--",...suspects.map(f=>":(literal)"+f)]) : [];
       if(changedOnDisk===null)return [null,null];
-      const prepared=await snapshotFromChanges(root,layout,files,untracked,staged,changedOnDisk,profile);
+      const prepared=await snapshotFromChanges(root,layout,files,untracked,staged,changedOnDisk,
+        untracked.length || staged.length || changedOnDisk.length ? "dirty" : "clean",profile);
       if(prepared)return prepared;
     }
   }
@@ -565,12 +583,18 @@ export async function gitSnapshot(projectRoot:string,query?:string,profile?:Scop
   const started=profile?performance.now():0;
   const markers=controlFiles(root,layout);
   const hash=createHash("sha256"), dirty:string[]=[],untracked:string[]=[];
+  let oid:string|undefined, branch:string|undefined, observedDirty=false;
   for(const row of rows){
-    if(row.startsWith("#")){hash.update(row).update("\0");continue;}
+    if(row.startsWith("#")){
+      if(row.startsWith("# branch.oid "))oid=row.slice(13);
+      else if(row.startsWith("# branch.head "))branch=row.slice(14);
+      hash.update(row).update("\0");continue;
+    }
     const file=row.startsWith("? ")?row.slice(2):row.replace(/^(?:1 (?:\S+ ){7}|u (?:\S+ ){9})/,"");
     if(!file.startsWith(layout.prefix))continue;
     const rel=file.slice(layout.prefix.length);
     if(rel.startsWith(".gentle-graph/") && rel!==".gentle-graph/guide.json")continue;
+    if(/^(?:[1u?] )/.test(row))observedDirty=true;
     if(row.startsWith("? "))untracked.push(rel);
     hash.update(row).update("\0");
     markers.push(path.join(root,rel));
@@ -583,7 +607,8 @@ export async function gitSnapshot(projectRoot:string,query?:string,profile?:Scop
     old.checkedAt=Date.now();
     return old;
   }
-  const snapshot:GitSnapshot={root,key,dirty,untracked,markers,stamp,checkedAt:Date.now(),greps:new SessionCache(),results:new SessionCache()};
+  const checkout=checkoutFromStatus(oid,branch,observedDirty ? "dirty" : layout.prefix ? "unknown" : "clean");
+  const snapshot:GitSnapshot={root,key,checkout,dirty,untracked,markers,stamp,checkedAt:Date.now(),greps:new SessionCache(),results:new SessionCache()};
   snapshots.set(root,snapshot);
   return snapshot;
 }

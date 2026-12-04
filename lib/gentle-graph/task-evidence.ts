@@ -1,5 +1,5 @@
-import type {GuideSource} from "./types.ts";
-import {guideRead} from "./format.ts";
+import type {GuideSource,QueryTrace} from "./types.ts";
+import {formatPackedGuide,guideRead,guideTraceReserve,type GuidePublication} from "./format.ts";
 import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
@@ -111,6 +111,12 @@ export function packGuideEvidence(root:string,text:string,{sources,headerLines}:
     if(caller>=0 && test>caller)header[row]=line.slice(0,caller)+line.slice(test);
     else header[row]=ownerRow;
   }
+}
+
+export function packTracedGuideEvidence(root:string,text:string,publication:GuidePublication,trace:QueryTrace,budget:number){
+  const reserved=guideTraceReserve(text,publication,trace);
+  const packed=packGuideEvidence(root,text,publication,Math.max(0,budget-reserved));
+  return formatPackedGuide(text,packed,publication,trace,budget);
 }
 
 export function receiveEvidence(root:string,prompt:string){

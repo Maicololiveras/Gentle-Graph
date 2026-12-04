@@ -1,4 +1,6 @@
-import type {GuideSource} from "./types.ts";
+import type {CheckoutContext, GuideRecommendation, ImpactResult, InspectResult, QueryPartialReason, QueryTrace} from "./types.ts";
+import type {GuidePublication} from "./format.ts";
+import {gitPartialReason,mergeTrace} from "./checkout-context.ts";
 import { protocolLiteral } from "./protocol-name.ts";
 import path from "node:path";
 import {existsSync} from "node:fs";
@@ -16,8 +18,10 @@ export interface Query {
   includeSnippets?: boolean;
 }
 
-interface WorkerReply {
-  publication?:{sources:GuideSource[];headerLines:number};
+export interface WorkerReply {
+  publication?:GuidePublication;
+  trace?:QueryTrace;
+  result?:GuideRecommendation | InspectResult[] | ImpactResult;
   cacheHit:boolean | null;
   text:string;
   mode:string;
@@ -116,7 +120,7 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:Ab
     let bootMs = 0;
     let workStarted: number;
     const queryId = ++nextQueryId;
-    let checkpoint = "Partial impact (time budget reached before first checkpoint)";
+    let checkpoint:WorkerReply = {cacheHit:null,text:"Partial impact (time budget reached before first checkpoint)",mode:"unknown",indexed:null,partial:true};
     let workTimer: ReturnType<typeof setTimeout>;
     const bootTimer = cold ? setTimeout(() => {
       retire();
@@ -129,8 +133,10 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:Ab
       lane.stopping = worker.terminate();
     }
 
-    function partialReply(): WorkerReply {
-      return {cacheHit:null,text:checkpoint,mode:"unknown",indexed:null,partial:true};
+    function partialReply(reason:QueryPartialReason): WorkerReply {
+      const result=checkpoint.result ?? {target:query.term,partial:true,directCallers:[],transitiveCallers:[],affectedFiles:[],relatedTests:[],affectedPatterns:[]};
+      const text=checkpoint.result || reason==="deadline" ? checkpoint.text : "Partial impact (Git scope unavailable before first checkpoint)";
+      return {...checkpoint,text,result,partial:true,trace:mergeTrace({...checkpoint.trace,cacheHit:false},undefined,reason)};
     }
 
     function complete(reply: WorkerReply) {
@@ -156,7 +162,7 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:Ab
 
     function exit(code: number) { error(new Error("Graph worker exited (" + code + ")")); }
 
-    function message(reply: {ready?: boolean; started?: number; result?: WorkerReply; error?: string; checkpoint?: string; timedOut?: boolean}) {
+    function message(reply: {ready?: boolean; started?: number; result?: WorkerReply; error?: string; checkpoint?: WorkerReply; checkout?:CheckoutContext; scopeFailure?: QueryPartialReason}) {
       if (reply.ready) {
         if (cold) bootMs = performance.now() - bootStarted;
         clearTimeout(bootTimer);
@@ -168,15 +174,16 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:Ab
         if (query.kind === "impact") {
           workTimer = setTimeout(() => {
             retire();
-            complete(partialReply());
+            complete(partialReply("deadline"));
           }, IMPACT_BUDGET_MS).unref();
         }
         return;
       }
+      if (reply.checkout) { checkpoint={...checkpoint,trace:{...checkpoint.trace,checkout:reply.checkout}}; return; }
       if (reply.checkpoint) { checkpoint = reply.checkpoint; return; }
       if(started!==undefined)console.error(JSON.stringify({graphProfile:"reply",kind:query.kind,cold,ms:performance.now()-started}));
       finish();
-      if (reply.timedOut) complete(partialReply());
+      if (reply.scopeFailure) complete(partialReply(reply.scopeFailure));
       else if (reply.error) reject(new Error(reply.error));
       else complete(reply.result);
     }
@@ -191,11 +198,19 @@ async function dispatch(lane: Lane, query: Query, requestedAt: number, signal:Ab
       // Run the first Git commands while Node loads the language adapters in the worker.
       const prepared = cold ? await prepareColdScope(query.root, !query.scope && query.kind !== "guide" ? query.term : undefined, query.kind === "impact",profile) : undefined;
       if(started!==undefined)console.error(JSON.stringify({graphProfile:"scope",kind:query.kind,cold,ms:performance.now()-started}));
+      if (prepared){
+        const checkout=prepared[0]?.checkout ?? (prepared[1]===null ? {kind:"no-git" as const} : {kind:"unknown" as const});
+        checkpoint={...checkpoint,trace:{checkout,...(prepared[0]?.firstQuery ? {index:"cold" as const} : {})}};
+      }
       if (lane.worker === worker) worker.postMessage({queryId,query, prepared, inventoryReady:started === undefined ? undefined : performance.now()});
     }
     send().catch(err => {
       if (lane.worker === worker) {
-        if(err instanceof GitScopeError){worker.postMessage({queryId,query,degraded:true});return;}
+        if(err instanceof GitScopeError){
+          const scopeFailure=gitPartialReason(err);
+          checkpoint={...checkpoint,trace:{partialReasons:[scopeFailure]}};
+          worker.postMessage({queryId,query,scopeFailure});return;
+        }
         retire();
         reject(err);
       }
