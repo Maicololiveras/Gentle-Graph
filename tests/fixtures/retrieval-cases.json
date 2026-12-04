@@ -1,0 +1,572 @@
+{
+  "schema": 1,
+  "files": {
+    "src/fulfillment/holds/reservationWindow.ts": "export function reservationWindow(confirmed: boolean, queuedAt: Date, now: Date): boolean {\n  return !confirmed && now.getTime() - queuedAt.getTime() >= 20 * 60_000;\n}\n",
+    "src/fulfillment/holds/reclaimInventory.ts": "import { reservationWindow } from \"./reservationWindow\";\n\ntype Hold = { sku: string; units: number; confirmed: boolean; queuedAt: Date };\n\nexport function reclaimInventory(holds: Hold[], stock: Map<string, number>, now: Date): Hold[] {\n  return holds.filter((hold) => {\n    if (!reservationWindow(hold.confirmed, hold.queuedAt, now)) return true;\n    stock.set(hold.sku, (stock.get(hold.sku) ?? 0) + hold.units);\n    return false;\n  });\n}\n",
+    "src/scheduling/waitlist/offerVacancy.ts": "type Entry = { email: string; joinedAt: number; alreadyOffered: boolean };\n\nexport function offerVacancy(entries: Entry[], sendOffer: (email: string) => void) {\n  const next = entries.filter((entry) => !entry.alreadyOffered)\n    .sort((a, b) => a.joinedAt - b.joinedAt)[0];\n  if (!next) return;\n  next.alreadyOffered = true;\n  sendOffer(next.email);\n}\n",
+    "src/warehouse/inspection/flagColdChainBreach.ts": "type Reading = { at: number; celsius: number };\n\nexport function flagColdChainBreach(readings: Reading[], maxCelsius: number): boolean {\n  let warmSince: number | undefined;\n  for (const reading of readings) {\n    if (reading.celsius <= maxCelsius) {\n      warmSince = undefined;\n      continue;\n    }\n    warmSince ??= reading.at;\n    if (reading.at - warmSince >= 15 * 60_000) return true;\n  }\n  return false;\n}\n",
+    "src/shipping/parcels/estimateVolumetricWeight.ts": "export function estimateVolumetricWeight(lengthCm: number, widthCm: number, heightCm: number): number {\n  return Math.ceil(lengthCm * widthCm * heightCm / 5000);\n}\n",
+    "src/pricing/discounts/applyTierDiscount.ts": "export function applyTierDiscount(subtotalCents: number, tier: \"standard\" | \"member\"): number {\n  if (tier !== \"member\" || subtotalCents < 2500) return subtotalCents;\n  return subtotalCents - Math.floor(subtotalCents * 0.08);\n}\n",
+    "src/reporting/receivables/buildAgingBuckets.ts": "type Balance = { dueAt: number; cents: number };\n\nexport function buildAgingBuckets(balances: Balance[], now: number) {\n  const totals = { current: 0, upTo30: 0, upTo60: 0, older: 0 };\n  for (const balance of balances) {\n    const daysLate = Math.floor((now - balance.dueAt) / 86_400_000);\n    const bucket = daysLate <= 0 ? \"current\" : daysLate <= 30 ? \"upTo30\" : daysLate <= 60 ? \"upTo60\" : \"older\";\n    totals[bucket] += balance.cents;\n  }\n  return totals;\n}\n",
+    "src/billing/payouts/reconcileMerchantPayout.ts": "export function reconcileMerchantPayout(grossCents: number[], feesCents: number[], depositCents: number) {\n  const sum = (amounts: number[]) => amounts.reduce((total, amount) => total + amount, 0);\n  const expectedCents = sum(grossCents) - sum(feesCents);\n  return { expectedCents, discrepancyCents: depositCents - expectedCents };\n}\n",
+    "src/billing/receipts/issueReceipt.ts": "type Payment = { reference: string; cents: number; capturedAt: Date | null };\n\nexport function issueReceipt(payment: Payment, nextNumber: () => number) {\n  if (!payment.capturedAt) throw new Error(\"Payment has not settled\");\n  return {\n    number: nextNumber(),\n    paymentReference: payment.reference,\n    paidCents: payment.cents,\n    date: payment.capturedAt.toISOString(),\n  };\n}\n",
+    "src/customer/retention/purgeDormantProfiles.ts": "type Profile = { id: string; lastSeenAt: number; activeContract: boolean };\n\nexport function purgeDormantProfiles(profiles: Map<string, Profile>, now: number): number {\n  const cutoff = now - 365 * 86_400_000;\n  let removed = 0;\n  for (const [id, profile] of profiles) {\n    if (profile.activeContract || profile.lastSeenAt >= cutoff) continue;\n    profiles.delete(id);\n    removed++;\n  }\n  return removed;\n}\n",
+    "src/shared/formatters/formatReceiptLabel.ts": "export function formatReceiptLabel(label: string | null): string {\n  return label?.trim() || \"Untitled\";\n}\n",
+    "src/platform/auth/payoutGatewayCredentials.ts": "export const payoutGatewayCredentials = {\n  clientId: \"placeholder-client-id\",\n  clientSecret: \"placeholder-client-secret\",\n};\n\nexport function authorizationHeader(token: string): string {\n  return `Bearer ${token}`;\n}\n",
+    "src/screens/billing/ReceiptIssueScreen.ts": "import { issueReceipt } from \"../../billing/receipts/issueReceipt\";\n",
+    "src/screens/reporting/AgingBucketsScreen.ts": "import { buildAgingBuckets } from \"../../reporting/receivables/buildAgingBuckets\";\n",
+    "src/http/deliveries/deliveryStore.ts": "export const deliveries = new Map<string, { address: string; status: \"scheduled\" | \"in-transit\" }>();\nexport const deliveryNotes = new Map<string, string[]>();\n",
+    "src/http/deliveries/readDelivery.ts": "import { Router } from \"express\";\nimport { deliveries } from \"./deliveryStore\";\n\nconst router = Router();\nrouter.get(\"/deliveries/:deliveryId\", (req, res) => {\n  const delivery = deliveries.get(req.params.deliveryId);\n  if (!delivery) return res.sendStatus(404);\n  return res.json({ address: delivery.address, status: delivery.status });\n});\nexport default router;\n",
+    "src/http/deliveries/scheduleDelivery.ts": "import { Router } from \"express\";\nimport { deliveries } from \"./deliveryStore\";\n\nconst router = Router();\nrouter.post(\"/deliveries/:deliveryId\", (req, res) => {\n  const id = req.params.deliveryId;\n  if (deliveries.has(id)) return res.sendStatus(409);\n  if (typeof req.body.address !== \"string\" || !req.body.address.trim()) return res.sendStatus(400);\n  deliveries.set(id, { address: req.body.address.trim(), status: \"scheduled\" });\n  return res.status(201).json({ id });\n});\nexport default router;\n",
+    "src/http/deliveries/changeDeliveryAddress.ts": "import { Router } from \"express\";\nimport { deliveries } from \"./deliveryStore\";\n\nconst router = Router();\nrouter.put(\"/deliveries/:deliveryId\", (req, res) => {\n  const delivery = deliveries.get(req.params.deliveryId);\n  if (!delivery) return res.sendStatus(404);\n  if (delivery.status !== \"scheduled\") return res.sendStatus(409);\n  if (typeof req.body.address !== \"string\" || !req.body.address.trim()) return res.sendStatus(400);\n  delivery.address = req.body.address.trim();\n  return res.sendStatus(204);\n});\nexport default router;\n",
+    "src/http/deliveries/cancelDelivery.ts": "import { Router } from \"express\";\nimport { deliveries, deliveryNotes } from \"./deliveryStore\";\n\nconst router = Router();\nrouter.delete(\"/deliveries/:deliveryId\", (req, res) => {\n  const id = req.params.deliveryId;\n  const delivery = deliveries.get(id);\n  if (!delivery) return res.sendStatus(404);\n  if (delivery.status === \"in-transit\") return res.sendStatus(409);\n  deliveries.delete(id);\n  deliveryNotes.delete(id);\n  return res.sendStatus(204);\n});\nexport default router;\n",
+    "src/http/deliveries/listDeliveryNotes.ts": "import { Router } from \"express\";\nimport { deliveries, deliveryNotes } from \"./deliveryStore\";\n\nconst router = Router();\nrouter.get(\"/deliveries/:deliveryId/notes\", (req, res) => {\n  const id = req.params.deliveryId;\n  if (!deliveries.has(id)) return res.sendStatus(404);\n  return res.json({ notes: deliveryNotes.get(id) ?? [] });\n});\nexport default router;\n",
+    "src/http/deliveries/addDeliveryNote.ts": "import { Router } from \"express\";\nimport { deliveries, deliveryNotes } from \"./deliveryStore\";\n\nconst router = Router();\nrouter.post(\"/deliveries/:deliveryId/notes\", (req, res) => {\n  const id = req.params.deliveryId;\n  if (!deliveries.has(id)) return res.sendStatus(404);\n  const note = req.body.note;\n  if (typeof note !== \"string\" || !note.trim()) return res.sendStatus(400);\n  const notes = [...(deliveryNotes.get(id) ?? []), note.trim()];\n  deliveryNotes.set(id, notes);\n  return res.status(201).json({ position: notes.length });\n});\nexport default router;\n",
+    "services/Maintenance/WorkOrders/WorkOrderStore.cs": "using System.Collections.Concurrent;\n\nnamespace Maintenance.WorkOrders;\n\npublic sealed record WorkOrder(string Description, string AssignedCrew, bool Started);\n\npublic sealed class WorkOrderStore\n{\n    public ConcurrentDictionary<string, WorkOrder> Orders { get; } = new();\n    public ConcurrentDictionary<string, ConcurrentQueue<string>> Notes { get; } = new();\n}\n",
+    "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs": "using Microsoft.AspNetCore.Mvc;\n\nnamespace Maintenance.WorkOrders;\n\n[ApiController]\npublic sealed class WorkOrderDetailsController : ControllerBase\n{\n    private readonly WorkOrderStore store;\n\n    public WorkOrderDetailsController(WorkOrderStore store) => this.store = store;\n\n    [HttpGet(\"work-orders/{orderId}\")]\n    public IActionResult Read(string orderId)\n    {\n        if (!store.Orders.TryGetValue(orderId, out var order)) return NotFound();\n        return Ok(new { order.Description, order.AssignedCrew, order.Started });\n    }\n}\n",
+    "services/Maintenance/WorkOrders/OpenWorkOrderController.cs": "using Microsoft.AspNetCore.Mvc;\n\nnamespace Maintenance.WorkOrders;\n\n[ApiController]\npublic sealed class OpenWorkOrderController : ControllerBase\n{\n    private readonly WorkOrderStore store;\n\n    public OpenWorkOrderController(WorkOrderStore store) => this.store = store;\n\n    [HttpPost(\"work-orders/{orderId}\")]\n    public IActionResult Open(string orderId, [FromBody] string description)\n    {\n        if (string.IsNullOrWhiteSpace(description)) return BadRequest();\n        if (!store.Orders.TryAdd(orderId, new WorkOrder(description.Trim(), \"\", false))) return Conflict();\n        return Created($\"/work-orders/{orderId}\", new { orderId });\n    }\n}\n",
+    "services/Maintenance/WorkOrders/AssignWorkOrderController.cs": "using Microsoft.AspNetCore.Mvc;\n\nnamespace Maintenance.WorkOrders;\n\n[ApiController]\npublic sealed class AssignWorkOrderController : ControllerBase\n{\n    private readonly WorkOrderStore store;\n\n    public AssignWorkOrderController(WorkOrderStore store) => this.store = store;\n\n    [HttpPut(\"work-orders/{orderId}\")]\n    public IActionResult Assign(string orderId, [FromBody] string crew)\n    {\n        if (string.IsNullOrWhiteSpace(crew)) return BadRequest();\n        if (!store.Orders.TryGetValue(orderId, out var order)) return NotFound();\n        if (order.Started) return Conflict();\n        if (!store.Orders.TryUpdate(orderId, order with { AssignedCrew = crew.Trim() }, order)) return Conflict();\n        return NoContent();\n    }\n}\n",
+    "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs": "using Microsoft.AspNetCore.Mvc;\nusing System.Collections.Generic;\n\nnamespace Maintenance.WorkOrders;\n\n[ApiController]\npublic sealed class WithdrawWorkOrderController : ControllerBase\n{\n    private readonly WorkOrderStore store;\n\n    public WithdrawWorkOrderController(WorkOrderStore store) => this.store = store;\n\n    [HttpDelete(\"work-orders/{orderId}\")]\n    public IActionResult Withdraw(string orderId)\n    {\n        if (!store.Orders.TryGetValue(orderId, out var order)) return NotFound();\n        if (order.Started) return Conflict();\n        if (!store.Orders.TryRemove(new KeyValuePair<string, WorkOrder>(orderId, order))) return Conflict();\n        store.Notes.TryRemove(orderId, out _);\n        return NoContent();\n    }\n}\n",
+    "services/Maintenance/WorkOrders/WorkOrderNotesController.cs": "using Microsoft.AspNetCore.Mvc;\nusing System;\n\nnamespace Maintenance.WorkOrders;\n\n[ApiController]\npublic sealed class WorkOrderNotesController : ControllerBase\n{\n    private readonly WorkOrderStore store;\n\n    public WorkOrderNotesController(WorkOrderStore store) => this.store = store;\n\n    [HttpGet(\"work-orders/{orderId}/notes\")]\n    public IActionResult ReadNotes(string orderId)\n    {\n        if (!store.Orders.ContainsKey(orderId)) return NotFound();\n        return Ok(store.Notes.TryGetValue(orderId, out var notes) ? notes.ToArray() : Array.Empty<string>());\n    }\n}\n",
+    "services/Maintenance/WorkOrders/AppendWorkOrderNoteController.cs": "using Microsoft.AspNetCore.Mvc;\nusing System.Collections.Concurrent;\n\nnamespace Maintenance.WorkOrders;\n\n[ApiController]\npublic sealed class AppendWorkOrderNoteController : ControllerBase\n{\n    private readonly WorkOrderStore store;\n\n    public AppendWorkOrderNoteController(WorkOrderStore store) => this.store = store;\n\n    [HttpPost(\"work-orders/{orderId}/notes\")]\n    public IActionResult AppendNote(string orderId, [FromBody] string note)\n    {\n        if (!store.Orders.ContainsKey(orderId)) return NotFound();\n        if (string.IsNullOrWhiteSpace(note)) return BadRequest();\n        var notes = store.Notes.GetOrAdd(orderId, _ => new ConcurrentQueue<string>());\n        notes.Enqueue(note.Trim());\n        return StatusCode(201);\n    }\n}\n"
+  },
+  "padding": {
+    "count": 520,
+    "folder": "archive",
+    "source": "export const historicalMarker = 0;\n"
+  },
+  "cases": [
+    {
+      "id": "expired-hold-es",
+      "pair": "expired-hold",
+      "language": "es",
+      "category": "open",
+      "query": "¿Dónde se decide cuándo vence un apartado sin confirmar y se devuelven las unidades al inventario?",
+      "relevantFiles": [
+        "src/fulfillment/holds/reservationWindow.ts",
+        "src/fulfillment/holds/reclaimInventory.ts"
+      ]
+    },
+    {
+      "id": "expired-hold-en",
+      "pair": "expired-hold",
+      "language": "en",
+      "category": "open",
+      "query": "Where do we decide when an unconfirmed hold expires and return its units to available stock?",
+      "relevantFiles": [
+        "src/fulfillment/holds/reservationWindow.ts",
+        "src/fulfillment/holds/reclaimInventory.ts"
+      ]
+    },
+    {
+      "id": "vacancy-offer-es",
+      "pair": "vacancy-offer",
+      "language": "es",
+      "category": "open",
+      "query": "Si se libera un turno, ¿dónde se lo ofrecen a la persona que lleva más tiempo en lista de espera?",
+      "relevantFiles": [
+        "src/scheduling/waitlist/offerVacancy.ts"
+      ]
+    },
+    {
+      "id": "vacancy-offer-en",
+      "pair": "vacancy-offer",
+      "language": "en",
+      "category": "open",
+      "query": "When an appointment slot opens, where is it offered to the person who has been waiting the longest?",
+      "relevantFiles": [
+        "src/scheduling/waitlist/offerVacancy.ts"
+      ]
+    },
+    {
+      "id": "warm-shipment-es",
+      "pair": "warm-shipment",
+      "language": "es",
+      "category": "open",
+      "query": "¿Qué lógica marca un envío refrigerado si la temperatura supera el límite durante al menos quince minutos?",
+      "relevantFiles": [
+        "src/warehouse/inspection/flagColdChainBreach.ts"
+      ]
+    },
+    {
+      "id": "warm-shipment-en",
+      "pair": "warm-shipment",
+      "language": "en",
+      "category": "open",
+      "query": "What logic flags a refrigerated shipment after its temperature stays above the limit for at least fifteen minutes?",
+      "relevantFiles": [
+        "src/warehouse/inspection/flagColdChainBreach.ts"
+      ]
+    },
+    {
+      "id": "parcel-dimensions-es",
+      "pair": "parcel-dimensions",
+      "language": "es",
+      "category": "open",
+      "query": "¿Dónde se calcula el peso facturable de un paquete a partir de sus tres dimensiones, redondeando al kilo siguiente?",
+      "relevantFiles": [
+        "src/shipping/parcels/estimateVolumetricWeight.ts"
+      ]
+    },
+    {
+      "id": "parcel-dimensions-en",
+      "pair": "parcel-dimensions",
+      "language": "en",
+      "category": "open",
+      "query": "Where do we calculate a parcel's billable dimensional weight and round it up to a whole kilogram?",
+      "relevantFiles": [
+        "src/shipping/parcels/estimateVolumetricWeight.ts"
+      ]
+    },
+    {
+      "id": "tier-discount-es",
+      "pair": "tier-discount",
+      "language": "es",
+      "category": "exact",
+      "query": "¿Dónde está implementada applyTierDiscount?",
+      "relevantFiles": [
+        "src/pricing/discounts/applyTierDiscount.ts"
+      ],
+      "targetSymbol": "applyTierDiscount"
+    },
+    {
+      "id": "tier-discount-en",
+      "pair": "tier-discount",
+      "language": "en",
+      "category": "exact",
+      "query": "Where is applyTierDiscount implemented?",
+      "relevantFiles": [
+        "src/pricing/discounts/applyTierDiscount.ts"
+      ],
+      "targetSymbol": "applyTierDiscount"
+    },
+    {
+      "id": "aging-buckets-es",
+      "pair": "aging-buckets",
+      "language": "es",
+      "category": "exact",
+      "query": "Mostrame la implementación de buildAgingBuckets.",
+      "relevantFiles": [
+        "src/reporting/receivables/buildAgingBuckets.ts"
+      ],
+      "distractorFiles": [
+        "src/screens/reporting/AgingBucketsScreen.ts"
+      ],
+      "targetSymbol": "buildAgingBuckets"
+    },
+    {
+      "id": "aging-buckets-en",
+      "pair": "aging-buckets",
+      "language": "en",
+      "category": "exact",
+      "query": "Show me the implementation of buildAgingBuckets.",
+      "relevantFiles": [
+        "src/reporting/receivables/buildAgingBuckets.ts"
+      ],
+      "distractorFiles": [
+        "src/screens/reporting/AgingBucketsScreen.ts"
+      ],
+      "targetSymbol": "buildAgingBuckets"
+    },
+    {
+      "id": "merchant-payout-es",
+      "pair": "merchant-payout",
+      "language": "es",
+      "category": "exact",
+      "query": "Encontrá la definición de reconcileMerchantPayout.",
+      "relevantFiles": [
+        "src/billing/payouts/reconcileMerchantPayout.ts"
+      ],
+      "distractorFiles": [
+        "src/platform/auth/payoutGatewayCredentials.ts"
+      ],
+      "targetSymbol": "reconcileMerchantPayout"
+    },
+    {
+      "id": "merchant-payout-en",
+      "pair": "merchant-payout",
+      "language": "en",
+      "category": "exact",
+      "query": "Find the definition of reconcileMerchantPayout.",
+      "relevantFiles": [
+        "src/billing/payouts/reconcileMerchantPayout.ts"
+      ],
+      "distractorFiles": [
+        "src/platform/auth/payoutGatewayCredentials.ts"
+      ],
+      "targetSymbol": "reconcileMerchantPayout"
+    },
+    {
+      "id": "payment-receipt-es",
+      "pair": "payment-receipt",
+      "language": "es",
+      "category": "semantic-gap",
+      "query": "¿Dónde se ejecuta el paso de emitir comprobante tras confirmar el cobro y se le asigna un número?",
+      "relevantFiles": [
+        "src/billing/receipts/issueReceipt.ts"
+      ],
+      "distractorFiles": [
+        "src/shared/formatters/formatReceiptLabel.ts",
+        "src/screens/billing/ReceiptIssueScreen.ts"
+      ]
+    },
+    {
+      "id": "payment-receipt-en",
+      "pair": "payment-receipt",
+      "language": "en",
+      "category": "semantic-gap",
+      "query": "Where do we issue a numbered receipt once payment has settled?",
+      "relevantFiles": [
+        "src/billing/receipts/issueReceipt.ts"
+      ],
+      "distractorFiles": [
+        "src/shared/formatters/formatReceiptLabel.ts",
+        "src/screens/billing/ReceiptIssueScreen.ts"
+      ]
+    },
+    {
+      "id": "inactive-customer-records-es",
+      "pair": "inactive-customer-records",
+      "language": "es",
+      "category": "semantic-gap",
+      "query": "¿Dónde se depuran las fichas de clientes que llevan un año sin actividad, salvo si tienen un contrato vigente?",
+      "relevantFiles": [
+        "src/customer/retention/purgeDormantProfiles.ts"
+      ]
+    },
+    {
+      "id": "inactive-customer-records-en",
+      "pair": "inactive-customer-records",
+      "language": "en",
+      "category": "semantic-gap",
+      "query": "Where do we purge dormant profiles after a year of inactivity unless they have an active contract?",
+      "relevantFiles": [
+        "src/customer/retention/purgeDormantProfiles.ts"
+      ]
+    },
+    {
+      "id": "delivery-read-es",
+      "pair": "delivery-read",
+      "language": "es",
+      "category": "http-express",
+      "query": "GET /deliveries/:deliveryId — ¿Dónde se consultan la dirección y el estado de una entrega?",
+      "relevantFiles": [
+        "src/http/deliveries/readDelivery.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/scheduleDelivery.ts",
+        "src/http/deliveries/changeDeliveryAddress.ts",
+        "src/http/deliveries/cancelDelivery.ts",
+        "src/http/deliveries/listDeliveryNotes.ts"
+      ],
+      "verb": "GET"
+    },
+    {
+      "id": "delivery-read-en",
+      "pair": "delivery-read",
+      "language": "en",
+      "category": "http-express",
+      "query": "GET /deliveries/:deliveryId — Where do we read a delivery's address and status?",
+      "relevantFiles": [
+        "src/http/deliveries/readDelivery.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/scheduleDelivery.ts",
+        "src/http/deliveries/changeDeliveryAddress.ts",
+        "src/http/deliveries/cancelDelivery.ts",
+        "src/http/deliveries/listDeliveryNotes.ts"
+      ],
+      "verb": "GET"
+    },
+    {
+      "id": "delivery-schedule-es",
+      "pair": "delivery-schedule",
+      "language": "es",
+      "category": "http-express",
+      "query": "POST /deliveries/:deliveryId — ¿Dónde se da de alta una entrega para una dirección?",
+      "relevantFiles": [
+        "src/http/deliveries/scheduleDelivery.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/readDelivery.ts",
+        "src/http/deliveries/changeDeliveryAddress.ts",
+        "src/http/deliveries/cancelDelivery.ts",
+        "src/http/deliveries/addDeliveryNote.ts"
+      ],
+      "verb": "POST"
+    },
+    {
+      "id": "delivery-schedule-en",
+      "pair": "delivery-schedule",
+      "language": "en",
+      "category": "http-express",
+      "query": "POST /deliveries/:deliveryId — Where do we schedule a new delivery to an address?",
+      "relevantFiles": [
+        "src/http/deliveries/scheduleDelivery.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/readDelivery.ts",
+        "src/http/deliveries/changeDeliveryAddress.ts",
+        "src/http/deliveries/cancelDelivery.ts",
+        "src/http/deliveries/addDeliveryNote.ts"
+      ],
+      "verb": "POST"
+    },
+    {
+      "id": "delivery-address-es",
+      "pair": "delivery-address",
+      "language": "es",
+      "category": "http-express",
+      "query": "PUT /deliveries/:deliveryId — ¿Dónde se cambia la dirección antes de que salga el envío?",
+      "relevantFiles": [
+        "src/http/deliveries/changeDeliveryAddress.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/readDelivery.ts",
+        "src/http/deliveries/scheduleDelivery.ts",
+        "src/http/deliveries/cancelDelivery.ts"
+      ],
+      "verb": "PUT"
+    },
+    {
+      "id": "delivery-address-en",
+      "pair": "delivery-address",
+      "language": "en",
+      "category": "http-express",
+      "query": "PUT /deliveries/:deliveryId — Where do we replace the delivery address before dispatch?",
+      "relevantFiles": [
+        "src/http/deliveries/changeDeliveryAddress.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/readDelivery.ts",
+        "src/http/deliveries/scheduleDelivery.ts",
+        "src/http/deliveries/cancelDelivery.ts"
+      ],
+      "verb": "PUT"
+    },
+    {
+      "id": "delivery-cancel-es",
+      "pair": "delivery-cancel",
+      "language": "es",
+      "category": "http-express",
+      "query": "DELETE /deliveries/:deliveryId — ¿Dónde se cancela una entrega que todavía no salió?",
+      "relevantFiles": [
+        "src/http/deliveries/cancelDelivery.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/readDelivery.ts",
+        "src/http/deliveries/scheduleDelivery.ts",
+        "src/http/deliveries/changeDeliveryAddress.ts"
+      ],
+      "verb": "DELETE"
+    },
+    {
+      "id": "delivery-cancel-en",
+      "pair": "delivery-cancel",
+      "language": "en",
+      "category": "http-express",
+      "query": "DELETE /deliveries/:deliveryId — Where do we cancel a delivery that is not yet in transit?",
+      "relevantFiles": [
+        "src/http/deliveries/cancelDelivery.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/readDelivery.ts",
+        "src/http/deliveries/scheduleDelivery.ts",
+        "src/http/deliveries/changeDeliveryAddress.ts"
+      ],
+      "verb": "DELETE"
+    },
+    {
+      "id": "work-order-read-es",
+      "pair": "work-order-read",
+      "language": "es",
+      "category": "http-csharp",
+      "query": "GET /work-orders/{orderId} — ¿Dónde se ven el detalle de la orden y la cuadrilla asignada?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/AssignWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WorkOrderNotesController.cs"
+      ],
+      "verb": "GET"
+    },
+    {
+      "id": "work-order-read-en",
+      "pair": "work-order-read",
+      "language": "en",
+      "category": "http-csharp",
+      "query": "GET /work-orders/{orderId} — Where do we read the work order details and assigned crew?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/AssignWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WorkOrderNotesController.cs"
+      ],
+      "verb": "GET"
+    },
+    {
+      "id": "work-order-open-es",
+      "pair": "work-order-open",
+      "language": "es",
+      "category": "http-csharp",
+      "query": "POST /work-orders/{orderId} — ¿Dónde se abre una orden de trabajo con una descripción?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs",
+        "services/Maintenance/WorkOrders/AssignWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/AppendWorkOrderNoteController.cs"
+      ],
+      "verb": "POST"
+    },
+    {
+      "id": "work-order-open-en",
+      "pair": "work-order-open",
+      "language": "en",
+      "category": "http-csharp",
+      "query": "POST /work-orders/{orderId} — Where do we open a work order with a description?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs",
+        "services/Maintenance/WorkOrders/AssignWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/AppendWorkOrderNoteController.cs"
+      ],
+      "verb": "POST"
+    },
+    {
+      "id": "work-order-assign-es",
+      "pair": "work-order-assign",
+      "language": "es",
+      "category": "http-csharp",
+      "query": "PUT /work-orders/{orderId} — ¿Dónde se reasigna la cuadrilla antes de empezar el trabajo?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/AssignWorkOrderController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs",
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs"
+      ],
+      "verb": "PUT"
+    },
+    {
+      "id": "work-order-assign-en",
+      "pair": "work-order-assign",
+      "language": "en",
+      "category": "http-csharp",
+      "query": "PUT /work-orders/{orderId} — Where do we change the crew assignment before work starts?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/AssignWorkOrderController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs",
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs"
+      ],
+      "verb": "PUT"
+    },
+    {
+      "id": "work-order-withdraw-es",
+      "pair": "work-order-withdraw",
+      "language": "es",
+      "category": "http-csharp",
+      "query": "DELETE /work-orders/{orderId} — ¿Dónde se retira una orden de trabajo que no se ha iniciado?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs",
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/AssignWorkOrderController.cs"
+      ],
+      "verb": "DELETE"
+    },
+    {
+      "id": "work-order-withdraw-en",
+      "pair": "work-order-withdraw",
+      "language": "en",
+      "category": "http-csharp",
+      "query": "DELETE /work-orders/{orderId} — Where do we withdraw a work order that hasn't started?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/WithdrawWorkOrderController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/WorkOrderDetailsController.cs",
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/AssignWorkOrderController.cs"
+      ],
+      "verb": "DELETE"
+    },
+    {
+      "id": "delivery-notes-read-es",
+      "pair": "delivery-notes-read",
+      "language": "es",
+      "category": "http-express",
+      "query": "GET /deliveries/:deliveryId/notes — ¿Dónde se consultan las notas de una entrega?",
+      "relevantFiles": [
+        "src/http/deliveries/listDeliveryNotes.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/readDelivery.ts",
+        "src/http/deliveries/addDeliveryNote.ts"
+      ],
+      "verb": "GET"
+    },
+    {
+      "id": "delivery-notes-read-en",
+      "pair": "delivery-notes-read",
+      "language": "en",
+      "category": "http-express",
+      "query": "GET /deliveries/:deliveryId/notes — Where do we list the notes on a delivery?",
+      "relevantFiles": [
+        "src/http/deliveries/listDeliveryNotes.ts"
+      ],
+      "distractorFiles": [
+        "src/http/deliveries/readDelivery.ts",
+        "src/http/deliveries/addDeliveryNote.ts"
+      ],
+      "verb": "GET"
+    },
+    {
+      "id": "work-order-note-add-es",
+      "pair": "work-order-note-add",
+      "language": "es",
+      "category": "http-csharp",
+      "query": "POST /work-orders/{orderId}/notes — ¿Dónde se agrega una nota a una orden abierta?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/AppendWorkOrderNoteController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WorkOrderNotesController.cs"
+      ],
+      "verb": "POST"
+    },
+    {
+      "id": "work-order-note-add-en",
+      "pair": "work-order-note-add",
+      "language": "en",
+      "category": "http-csharp",
+      "query": "POST /work-orders/{orderId}/notes — Where do we add a note to an existing work order?",
+      "relevantFiles": [
+        "services/Maintenance/WorkOrders/AppendWorkOrderNoteController.cs"
+      ],
+      "distractorFiles": [
+        "services/Maintenance/WorkOrders/OpenWorkOrderController.cs",
+        "services/Maintenance/WorkOrders/WorkOrderNotesController.cs"
+      ],
+      "verb": "POST"
+    }
+  ]
+}
