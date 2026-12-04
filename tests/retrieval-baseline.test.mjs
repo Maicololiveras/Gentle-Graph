@@ -15,13 +15,24 @@ const runCli = (...args) => {
   return { status, stdout: stdout.replaceAll("\r\n", "\n"), stderr: stderr.replaceAll("\r\n", "\n") };
 };
 
-test("CLI documents the optional engine worktree and rejects a missing worktree or corpus argument", () => {
-  const help = "Usage: node scripts/bench-retrieval.mjs [--engine-root <worktree>] <retrieval-cases.json>\n\n" +
-    "Offline cold guide retrieval report (JSON). Requires Node >=24 and a supported engine checkout.\n" +
-    "--engine-root selects an existing Git worktree (default: this script's worktree).\n";
+const help = "Usage: node scripts/bench-retrieval.mjs [--engine-root <worktree>] [--engine-commit <full-oid>] " +
+  "[--mode <json-cold|sqlite-current|sqlite-no-fts|sqlite-rrf|phase2>] <retrieval-cases.json>\n\n" +
+  "Offline guide retrieval report (JSON). Requires Node >=24 and a supported engine checkout.\n" +
+  "--engine-root selects an existing Git worktree (default: this script's worktree).\n" +
+  "--engine-commit requires an exact HEAD OID and unchanged engine inputs.\n" +
+  "--mode defaults to json-cold; phase2 runs all four cohorts serially with one SQLite seed.\n";
+
+test("CLI documents the controls and preserves the missing worktree and corpus errors", () => {
   assert.deepEqual(runCli("--help"), { status: 0, stdout: help, stderr: "" });
   assert.deepEqual(runCli("--engine-root"), { status: 1, stdout: "", stderr: help });
   assert.deepEqual(runCli("--engine-root", "engine"), { status: 1, stdout: "", stderr: help });
+});
+
+test("CLI rejects unknown modes and abbreviated engine identities without opening the corpus", () => {
+  assert.deepEqual(runCli("--mode", "sqlite", "unused.json"), { status: 1, stdout: "", stderr: help });
+  assert.deepEqual(runCli("--engine-commit", "049fa71", "unused.json"), {
+    status: 1, stdout: "", stderr: "--engine-commit requires a full lowercase Git OID\n",
+  });
 });
 
 const row = {
@@ -47,9 +58,66 @@ test("CLI measures one cold case with isolated Git config and probe parity", t =
   assert.equal(report.mode, "cold-unscoped-jit-json");
   assert.equal(report.corpusSha256, createHash("sha256").update(json).digest("hex"));
   assert.match(report.fixtureCommit, /^[0-9a-f]{40}$/);
+  assert.match(report.engineReferenceCommit, /^[0-9a-f]{40}$/);
   assert.ok(report.cases[0].candidateOrder.includes("src/receipt.ts"));
   assert.deepEqual(report.cases[0].metrics, scoreCase(row.relevantFiles,
     report.cases[0].candidateOrder, report.cases[0].finalOrder));
+});
+
+
+test("CLI measures the three warm treatments on one verified snapshot and retains the cold control", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "retrieval-cli-phase2-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const input = path.join(root, "corpus.json");
+  const json = JSON.stringify({
+    ...corpus, files: { ...corpus.files,
+      "src/record.ts": "export function receiptToken() { return 1; }",
+      "src/fixture.test.ts": "export function receiptHelper() { return 2; }",
+    }, cases: [{ ...row, query: "receipt" }],
+  });
+  fs.writeFileSync(input, json);
+  const result = runCli("--mode", "phase2", input);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.equal(fs.readFileSync(input, "utf8"), json);
+  assert.deepEqual(fs.readdirSync(root), ["corpus.json"]);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.mode, "phase2");
+  assert.equal(report.corpusSha256, createHash("sha256").update(json).digest("hex"));
+  assert.equal(report.inventory.fileCount, 523);
+  assert.match(report.inventory.sha256, /^[0-9a-f]{64}$/);
+  assert.match(report.sqliteSnapshot.sha256, /^[0-9a-f]{64}$/);
+  assert.ok(report.sqliteSnapshot.promotedFiles > 2000);
+  assert.equal(report.sqliteSnapshot.fileRows, 523);
+  assert.equal(report.sqliteSnapshot.ftsRows, 523);
+  assert.equal(report.sqliteSnapshot.closedWithoutSidecars, true);
+
+  const { "json-cold": cold, "sqlite-current": stock, "sqlite-no-fts": noFts, "sqlite-rrf": rrf } = report.cohorts;
+  assert.equal(cold.mode, "cold-unscoped-jit-json");
+  assert.equal(cold.cases[0].bm25Order, undefined);
+  for (const [cohort, mode] of [[stock, "sqlite-current"], [noFts, "sqlite-no-fts"], [rrf, "sqlite-rrf"]]) {
+    assert.equal(cohort.mode, mode);
+    assert.equal(cohort.snapshotSha256, report.sqliteSnapshot.sha256);
+    assert.equal(cohort.cases[0].ftsExecuted, true);
+    assert.equal(cohort.caseCount, 1);
+    const measured = cohort.cases[0];
+    assert.ok(measured.bm25Order.includes("src/record.ts"));
+    assert.deepEqual(measured.bm25Order, stock.cases[0].bm25Order);
+    assert.deepEqual(measured.metrics, scoreCase(row.relevantFiles, measured.candidateOrder, measured.finalOrder));
+    assert.deepEqual(cohort.groups, groupMetrics(cohort.cases));
+  }
+  assert.deepEqual(cold.cases[0].candidateOrder, ["src/receipt.ts"]);
+  assert.ok(stock.cases[0].candidateOrder.includes("src/record.ts"));
+  assert.deepEqual(noFts.cases[0].candidateOrder, ["src/receipt.ts"]);
+  assert.deepEqual(rrf.fusion, { k: 60, lexicalDepth: 15, bm25Depth: 15, tieBreak: "path-code-unit-ascending" });
+  assert.deepEqual(rrf.cases[0].lexicalOrder, ["src/receipt.ts"]);
+  assert.ok(rrf.cases[0].bm25Order.includes("src/fixture.test.ts"));
+  assert.deepEqual(rrf.cases[0].eligibleBm25Order, rrf.cases[0].bm25Order.filter(file => file !== "src/fixture.test.ts"));
+  assert.deepEqual(rrf.cases[0].candidateOrder, ["src/receipt.ts", "src/record.ts"]);
+
+  const mismatch = runCli("--engine-commit", "0".repeat(report.engineCommit.length), input);
+  assert.deepEqual(mismatch, { status: 1, stdout: "",
+    stderr: `Engine HEAD does not match --engine-commit: expected ${"0".repeat(report.engineCommit.length)}, got ${report.engineCommit}\n` });
 });
 
 test("recall divides distinct gold found by all gold; hits use final positions 1 and 3", () => {
