@@ -15,6 +15,8 @@ import { indexSpecificFiles, listWorkspaceFiles, syncGraphIndex } from "./indexe
 import {guideTestRange,inferredDispatchSite,namedGuideConstant} from "./guide-test-range.ts";
 import {planGuideHeader} from "./format.ts";
 import {stripCommentsAndStrings} from "./languages/lexer-core.ts";
+import { gitPartialReason } from "./checkout-context.ts";
+import { queryCoverage, type QueryScope } from "./query-shared.ts";
 import type { GuideRecommendation, CodeSymbol, GraphIndex, FileNode } from "./types.ts";
 /**
  * @gentle-domain graph
@@ -66,7 +68,8 @@ export function previewTrackedGuide(root:string,intent:string,tracked:string[]){
   indexSpecificFiles(root,ranked.map(row=>row.file),{index,paths:new Set(knownFiles),preview:true,deferSave:new Set()});
   return index.files;
 }
-export function guideFromScope(intent:string,options:{limit?:number;includeSnippets?:boolean;scope?:string},resolved:string,scope:ReturnType<typeof syncGraphIndex>,profileCache?:ArchitectureCache, prepared?:Record<string,FileNode>){
+export function guideFromScope(intent:string,options:{limit?:number;includeSnippets?:boolean;scope?:string},resolved:string,scope:QueryScope,profileCache?:ArchitectureCache, prepared?:Record<string,FileNode>){
+  const coverage = queryCoverage(scope);
   let index = scope.index;
   let sqlGuide=false;
   const words = tokenizeIntent(intent);
@@ -74,8 +77,8 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   const findSites = (terms:string[]) => {
     if(!terms.length)return [];
     let hits: string[] | null = null;
-    try { hits = gitGrepFilesSync(resolved,terms,Infinity); }
-    catch (error) { if (!(error instanceof GitScopeError)) throw error; }
+    try { hits = coverage.rows(gitGrepFilesSync(resolved,terms,Infinity),scope.git); }
+    catch (error) { if (!(error instanceof GitScopeError)) throw error; coverage.mark(gitPartialReason(error)); }
     // Small inventories may be outside a usable Git grep pathspec (e.g.
     // untracked files on Windows). Keep that fallback bounded to indexed files.
     const candidates=hits?.length || scope.knownFiles.length>500 ? hits : null;
@@ -287,7 +290,12 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const candidates = guide.recommendedModules.flatMap(module => index.files[module.file]?.symbols ?? []);
     const score = (s: CodeSymbol) => Number(s.exported) + 4 * tokens.filter(t => s.name.toLowerCase().includes(t)).length;
     const selected = candidates.sort((a,b) => score(b)-score(a)).slice(0,3);
-    guide.subgraph = selected.flatMap(s => runSync(resolved,inspectSteps(s.id,{maxMatches:1},resolved,scope)));
+    guide.subgraph = selected.flatMap(s => {
+      const deadline = performance.now() + 1500;
+      return runSync(resolved,inspectSteps(s.id,{maxMatches:1},resolved,scope,deadline,trace=>{
+        for (const reason of trace.partialReasons ?? []) coverage.mark(reason);
+      }),deadline);
+    });
   }
   if(testAnchors.size){
     const {top,testRows}=planGuideHeader(guide);
@@ -315,5 +323,5 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       }
     }
   }
-  return guide;
+  return {...guide,trace:coverage.trace()};
 }

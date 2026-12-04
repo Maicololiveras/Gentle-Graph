@@ -9,7 +9,7 @@ import {
 import {clearGitSession} from "../lib/gentle-graph/git-scope.ts";
 import { clearMemoryCache } from "../lib/gentle-graph/store.ts";
 
-import { formatPattern } from "../lib/gentle-graph/format.ts";
+import { formatDetailedImpact, formatDetailedInspect, formatPackedGuide, formatPattern } from "../lib/gentle-graph/format.ts";
 
 const GRAPH_PROMPT_HINT = "Locate code with graph_guide(intent), then read its L<start>-<end> ranges with offset/limit.";
 
@@ -76,14 +76,22 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
   });
   pi.on("tool_execution_end", event => { routes.delete(event.toolCallId); });
 
+  function displayText(tool:GraphTool,reply:QueryReply):string {
+    const {result,trace}=reply;
+    if(tool==="graph_inspect" && Array.isArray(result))return formatDetailedInspect(result,trace);
+    if(tool==="graph_impact" && result && "target" in result)return formatDetailedImpact(result,trace);
+    return reply.text;
+  }
+
   async function timedQuery(id:string, tool:GraphTool, root:string, sessionId:string | undefined, query:() => Promise<QueryReply>) {
     const start = performance.now();
     const via = routes.get(id)?.via ?? null;
     try {
       const reply = await query();
-      const event = queryEvent(tool,id,root,sessionId,via,performance.now()-start,reply);
+      const text=displayText(tool,reply);
+      const event = queryEvent(tool,id,root,sessionId,via,performance.now()-start,{...reply,text});
       writer.record(event);
-      return {content:[{type:"text" as const,text:reply.text}],details:{gentleGraph:event}};
+      return {content:[{type:"text" as const,text}],details:{gentleGraph:event}};
     } catch (error) {
       writer.record(queryEvent(tool,id,root,sessionId,via,performance.now()-start,undefined,
         error instanceof Error ? error.name : "Error"));
@@ -106,11 +114,13 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 			const root = resolveRoot(projectRoot,ctx?.cwd);
 			return timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), async () => {
       const reply=await sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets},_signal);
+      const budget=includeSnippets ? 3000 : 1199;
+      if(!reply.trace)return reply;
       if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && reply.publication){
-        const {packGuideEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
-        return {...reply,text:packGuideEvidence(root,reply.text,reply.publication,includeSnippets ? 3000 : 1199)};
+        const {packTracedGuideEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
+        return {...reply,text:packTracedGuideEvidence(root,reply.text,reply.publication,reply.trace,budget)};
       }
-      return reply;
+      return {...reply,text:formatPackedGuide(reply.text,reply.text,reply.publication,reply.trace,budget)};
       });
 		},
 	});

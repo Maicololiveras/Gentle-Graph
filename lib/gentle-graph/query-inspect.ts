@@ -2,11 +2,13 @@ import {protocolLiteral} from "./protocol-name.ts";
 import {literalSites,containingSymbol} from "./protocol-literal.ts";
 import {gitGrepFilesSync,GitScopeError} from "./git-scope.ts";
 import path from "node:path";
-import { queryLookup,loadArchGuide,symbolNames } from "./store.ts";
+import { queryLookup,symbolNames } from "./store.ts";
 import { isTestFile,resolveImport } from "./languages/registry.ts";
-import { indexSpecificFiles,syncGraphIndex,syncSymbolIndex,cachedScope } from "./indexer.ts";
-import {componentMatches,bindingMatches,readBoundedSnippet,searchFrontier,runSync,type QuerySteps} from "./query-shared.ts";
-import type {CodeSymbol,InspectResult,SymbolRef} from "./types.ts";
+import { indexSpecificFiles,syncSymbolIndex,cachedScope } from "./indexer.ts";
+import {componentMatches,bindingMatches,readBoundedSnippet,searchFrontier,runSync,queryCoverage,failedGitScope,type QueryScope,type QuerySteps} from "./query-shared.ts";
+import {callRelationships,callable} from "./relationship-evidence.ts";
+import {gitPartialReason} from "./checkout-context.ts";
+import type {CodeSymbol,InspectResult,SymbolRef,QueryTrace} from "./types.ts";
 /**
  * @gentle-domain graph
  * @gentle-reuse Inspecciona firma, código acotado, callees y callers de un símbolo hasta depth saltos.
@@ -14,18 +16,30 @@ import type {CodeSymbol,InspectResult,SymbolRef} from "./types.ts";
 function contractKeys(s:CodeSymbol){return s.file.endsWith(".svelte") && /\.(prop|event)\./.test(s.name)?[s.name]:symbolNames(s.name);}
 export function graphInspect(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number}={}):InspectResult[] {
   const root=path.resolve(options.projectRoot??process.cwd());
-  try{return runSync(root,inspectSteps(symbolQuery,options,root,syncSymbolIndex(root)));}
-  catch(error){if(!(error instanceof GitScopeError))throw error;return runSync(root,inspectSteps(symbolQuery,options,root,cachedScope(root)));}
+  function inspect(scope:QueryScope){
+    const deadline=performance.now()+1500;
+    return runSync(root,inspectSteps(symbolQuery,options,root,scope,deadline),deadline);
+  }
+  try{return inspect(syncSymbolIndex(root));}
+  catch(error){if(!(error instanceof GitScopeError))throw error;
+    return inspect(failedGitScope(cachedScope(root),error));
+  }
 }
-export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number},resolved:string,scope:ReturnType<typeof syncGraphIndex>,deadline=performance.now()+1500):QuerySteps<InspectResult[]> {
+export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number},resolved:string,scope:QueryScope,deadline=performance.now()+1500, observeTrace?:(trace:QueryTrace)=>void):QuerySteps<InspectResult[]> {
   const maxDepth = Math.max(1, Math.min(3, options.depth ?? 1));
   const maxMatches = options.maxMatches ?? 5;
   const { index } = scope;
-  const search = searchFrontier(resolved, scope,deadline);
+  const coverage = queryCoverage(scope);
+  const search = searchFrontier(resolved, scope,coverage,deadline);
+  function finish(results: InspectResult[]) {
+    if (coverage.incomplete("source-size-limit")) scope.degraded=true;
+    const trace = coverage.trace();
+    if (trace) observeTrace?.(trace);
+    return results.map(result=>({...result,trace}));
+  }
   const name = symbolQuery.split("#").at(-1) ?? symbolQuery;
   if (protocolLiteral(symbolQuery) === symbolQuery) {
-    const candidates = scope.mode === "jit" ? yield [name] : Object.keys(index.files);
-    if(!candidates && scope.git)scope.degraded=true;
+    const candidates = scope.mode === "jit" ? coverage.rows(yield [name],scope.git) : Object.keys(index.files);
     const identifiers = new Set<string>();
     const sites = literalSites(resolved, candidates ?? Object.keys(index.files), name, identifiers);
     // Parse actual identifiers fully so a declared snake_case function keeps
@@ -40,11 +54,11 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
         references.push({symbol,literalReference:{name,line:site.line},snippet:"",callers:[],callees:[]});
         if(references.length>=Math.min(3,maxMatches))break;
       }
-      if(references.length)return references;
+      if(references.length)return finish(references);
     }
   } else {
     yield* search([name]);
-    if (scope.mode === "jit" && !scope.degraded && name && !queryLookup(index).symbolByName.has(name)) {
+    if (scope.mode === "jit" && !coverage.incomplete("source-size-limit") && name && !queryLookup(index).symbolByName.has(name)) {
       // Partial queries can match a mixed-case declaration or only its path.
       const lower = symbolQuery.toLowerCase();
       const files=new Set<string>();
@@ -53,23 +67,24 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
         files.add(file);
         if(files.size<=limit)return true;
         files.delete(file);
-        scope.degraded=true;
+        coverage.mark("candidate-limit");
         return false;
       }
       for(const file of scope.knownFiles){
-        if(performance.now()>=deadline){scope.degraded=true;break;}
+        if(performance.now()>=deadline){coverage.mark("deadline");break;}
         if(file.toLowerCase().includes(lower) && !add(file))break;
       }
       const remaining=Math.ceil(deadline-performance.now());
       if(remaining>0){
         try {
           const hits=gitGrepFilesSync(resolved,name,limit+1,remaining,true);
-          if(!hits && scope.git)scope.degraded=true;
+          coverage.rows(hits,scope.git);
+          if(hits && hits.length>limit)coverage.mark("candidate-limit");
           for(const file of hits??[])if(!add(file))break;
-        }catch(error){if(!(error instanceof GitScopeError))throw error;scope.degraded=true;}
-      }
-      indexSpecificFiles(resolved,files,{index,paths:scope.paths,deadline});
-      if(performance.now()>=deadline)scope.degraded=true;
+        }catch(error){if(!(error instanceof GitScopeError))throw error;coverage.mark(gitPartialReason(error));}
+      }else coverage.mark("deadline");
+      const {stats}=indexSpecificFiles(resolved,files,{index,paths:scope.paths,deadline});
+      if(stats.scanned<files.size)coverage.mark("deadline");
     }
   }
   // A receiver may be a local instance of a directly imported class.
@@ -99,7 +114,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
       ? exact
       : queryLookup(index).partial(qLower,maxMatches);
 
-  return partial.slice(0, maxMatches).map((rootSym) => {
+  const results: InspectResult[] = partial.slice(0, maxMatches).map((rootSym) => {
     const evidence: NonNullable<InspectResult["evidence"]> = (rootSym.sites ?? [])
       .filter(s => s.role === "Execute" || s.role === "CanExecute")
       .map(site => ({ ...site, file: rootSym.file }));
@@ -127,15 +142,18 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
         for (const callName of node.calls) {
           if (seenCallees.has(callName)) continue;
           seenCallees.add(callName);
-          const qualified = node.qualifiedCalls?.filter(ref => ref.endsWith("." + callName));
-          const key = qualified === undefined ? callName : qualified.length === 1 ? qualified[0] : undefined;
+          const qualified = node.qualifiedCalls?.filter(ref => ref.endsWith(`.${callName}`));
+          let key: string | undefined;
+          if (!qualified) key = callName;
+          else if (qualified.length === 1) key = qualified[0];
           const candidates = key ? byName.get(key) : undefined;
           const nearby = () => {
             const imports=new Set(index.files[node.file].imports.map(spec=>resolveImport(node.file,spec,scope.paths,resolved)));
             return candidates?.filter(c=>imports.has(c.file) || c.kind==="method" && c.file===node.file);
           };
-          const possible = node.localCallees?.includes(callName) ? candidates?.filter(c=>c.file===node.file)
-            : node.importCallees && !node.importCallees.includes(callName) ? nearby() : candidates;
+          let possible = candidates;
+          if (node.localCallees?.includes(callName)) possible = candidates?.filter(c=>c.file===node.file);
+          else if (node.importCallees && !node.importCallees.includes(callName)) possible = nearby();
           const resolvedTarget = possible?.length === 1 ? possible[0] : undefined;
           callees.push(
             resolvedTarget
@@ -171,7 +189,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
         if (candidate.calls.some((c) => callerTargets.has(c))) {
           seenCallers.add(candidate.id);
           found.push(candidate);
-          const site = candidate.sites?.find(s => callerTargets.has(s.qualified ?? s.target));
+          const site = candidate.sites?.find(s => s.role !== "Call" && callerTargets.has(s.qualified ?? s.target));
           callers.push({ name: candidate.name, file: candidate.file, line: site?.line ?? candidate.line, hop });
           for (const key of contractKeys(candidate)) nextTargets.add(key);
         }
@@ -202,4 +220,8 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
       callers
     };
   });
+  const namespaces = new Set(results.flatMap(({symbol:s}) => callable(s) && s.file.endsWith(".cs") && index.files[s.file]?.namespace ? [index.files[s.file].namespace] : []));
+  if (namespaces.size) yield* search(namespaces);
+  for (const row of results) row.relationships = callRelationships(index, scope.paths, [row.symbol], maxDepth, deadline, coverage);
+  return finish(results);
 }
