@@ -179,7 +179,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name:"graph_guard_diff",
     label:"Gentle Graph diff guard",
-    description:"Check tracked changes for architectural boundary findings.",
+    description:"Check worktree edits for architectural findings and map changed symbols to callers, public contracts, and relevant test ranges without running tests.",
     parameters:Type.Object({projectRoot:Type.Optional(Type.String())}),
     prepareLoadout(loadout){
       const role=process.env.GENTLE_GRAPH_ACTOR_ROLE;
@@ -203,6 +203,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event,ctx) => {
 		const options=event.systemPromptOptions;
         const {selectedTools}=options??{};
+        if(selectedTools?.includes("graph_guard_diff"))appendSystemPromptOnce(options,"tools.graph_guard_diff({})");
         const prompt = "prompt" in event && typeof event.prompt === "string" ? event.prompt : "";
         if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && selectedTools?.includes("read") && prompt.includes("GG-EVIDENCE/1 ")){
           const {receiveEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
