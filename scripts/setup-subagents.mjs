@@ -30,7 +30,9 @@ try {
       (env.GENTLE_SHELL_CONFIG_HOME && path.isAbsolute(env.GENTLE_SHELL_CONFIG_HOME) && env.GENTLE_SHELL_CONFIG_HOME) || path.join(os.homedir(),'.pi','gentle-ai'));
     const dir = path.resolve(home,'agent-overlays.d');
     const file = path.join(dir,'gentle-graph.json');
-    const overlay = fs.readFileSync(new URL('../.pi/gentle-ai/tools.json', import.meta.url));
+    const rules = JSON.parse(fs.readFileSync(new URL('../.pi/gentle-ai/tools.json', import.meta.url), 'utf8'));
+    const agents = ['gentle-ai-explore', 'gentle-ai-worker', 'gentle-ai-verify'];
+    const overlay = Buffer.from(JSON.stringify(Object.fromEntries(agents.map(name => [name, rules[name]])), null, 2) + '\n');
     fs.mkdirSync(dir,{recursive:true});
     if (fs.lstatSync(dir).isSymbolicLink()) throw new Error(`Refusing linked overlay directory: ${dir}`);
     try {
