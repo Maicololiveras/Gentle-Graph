@@ -34,8 +34,10 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
     if(owner && scope.paths.has(owner)){
       indexSpecificFiles(resolved,[owner],{index:scope.index,paths:scope.paths,deadline});
     } else {
-      initialHits=coverage.rows(yield [term],scope.git);
+      const reply=yield [term];
+      initialHits=coverage.rows(reply,scope.git);
       if(initialHits)indexSpecificFiles(resolved,possibleModuleDefinitions(resolved,initialHits,term,coverage),{index:scope.index,paths:scope.paths,deadline});
+      else if (reply || scope.git) scope.degraded=true;
     }
   }
   function identifyRoots(){
@@ -65,7 +67,8 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
     return live.get(file)!;
   }
   const alternatives = isFile ? [] : (queryLookup(index).symbolByName.get(target) ?? []).filter(s => s.kind === "property" && exists(s.file));
-  if (alternatives.length > 1) return { target, trace:coverage.trace(), alternatives: alternatives.map(s => s.id),
+  if (alternatives.length > 1) return { target, ...(scope.degraded ? {partial:true} : {}),
+    trace:coverage.trace(), alternatives: alternatives.map(s => s.id),
     directCallers: [], transitiveCallers: [], affectedFiles: [], relatedTests: [], affectedPatterns: [] };
   const guide = loadArchGuide(resolved);
   const expandedScopes=new Set<string>();

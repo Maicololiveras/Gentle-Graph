@@ -67,11 +67,20 @@ export function callRelationships(index: GraphIndex, files: Set<string>, roots: 
           || !sameLanguage(caller) || !allowed(target, caller) || !componentMatches(index, files, caller, target)) continue;
         const link: CallLink = { caller: caller.name, file: caller.file, callee: target.name, evidence: "inferred" };
         let edge: CallLink = link;
+        let follow = !target.file.endsWith(".cs");
         if (target.file.endsWith(".cs")) {
           const sites = caller.sites?.filter(s => s.role === "Call" && names.includes(s.target)) ?? [];
           const literal = sites.find(s => s.qualified && csharpIdentity(index, target, peers, s.qualified, csharpSources));
-          if (literal) edge = { ...link, evidence: "resolved", line: literal.line, targetFile: target.file };
-          else if (!sites.some(s => csharpInference(index, caller, target, peers.filter(sameLanguage), s.text))) continue;
+          if (literal) {
+            edge = { ...link, evidence: "resolved", line: literal.line, targetFile: target.file };
+            follow = true;
+          } else {
+            const localPeers = peers.filter(sameLanguage);
+            const possible = sites.filter(s => csharpInference(index, caller, target, localPeers, s.text));
+            if (!possible.length) continue;
+            // Fully qualified inferred calls can connect a chain without publishing a site.
+            follow = possible.some(s => s.text?.startsWith("global::"));
+          }
         } else if (!moduleCallers) {
           const local = caller.localCallees?.some(n => names.includes(n));
           const imports = index.files[caller.file]?.imports.some(spec => resolveImport(caller.file,spec,files,index.projectRoot) === target.file);
@@ -82,7 +91,7 @@ export function callRelationships(index: GraphIndex, files: Set<string>, roots: 
         seen.add(id);
         const chain = [edge, ...path];
         paths.push(chain);
-        if (edge.evidence === "resolved" || !target.file.endsWith(".cs")) {
+        if (follow) {
           next.push({ target: caller, path: chain, visited: new Set([...visited, id]) });
         }
       }
@@ -94,7 +103,7 @@ export function callRelationships(index: GraphIndex, files: Set<string>, roots: 
 
 function csharpName(index: GraphIndex, symbol: CodeSymbol) {
   const ns = index.files[symbol.file]?.namespace;
-  return `global::${ns ? ns + "." : ""}${symbol.name}`;
+  return `global::${ns ? `${ns}.` : ""}${symbol.name}`;
 }
 
 function csharpIdentity(index: GraphIndex, target: CodeSymbol, peers: CodeSymbol[], identity: string, sources: Map<string, string | null>) {
@@ -134,12 +143,11 @@ function csharpInference(index: GraphIndex, caller: CodeSymbol, target: CodeSymb
   }
   const owner = target.name.split(".")[0];
   if (!receiver || receiver === "this.") {
-    return caller.file === target.file && caller.name.startsWith(owner + ".")
+    return caller.file === target.file && caller.name.startsWith(`${owner}.`)
       && peers.filter(s => s.file === target.file && s.name === target.name).length === 1;
   }
   // Respect a known conflicting receiver. The adapter's simple type hints
   // can rule out a candidate here, but do not qualify for resolved evidence.
-  const identities = caller.qualifiedCalls?.filter(name=>name.endsWith("."+target.name.split(".").at(-1)));
-  return (!identities?.length || identities.includes(target.name))
-    && (!/^[A-Z]/.test(receiver) || receiver === owner + ".") && peers.length === 1;
+  return caller.qualifiedCalls?.includes(target.name)
+    && (!/^[A-Z]/.test(receiver) || receiver === `${owner}.`) && peers.length === 1;
 }

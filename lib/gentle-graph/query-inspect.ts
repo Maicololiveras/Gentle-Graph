@@ -16,10 +16,13 @@ import type {CodeSymbol,InspectResult,SymbolRef,QueryTrace} from "./types.ts";
 function contractKeys(s:CodeSymbol){return s.file.endsWith(".svelte") && /\.(prop|event)\./.test(s.name)?[s.name]:symbolNames(s.name);}
 export function graphInspect(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number}={}):InspectResult[] {
   const root=path.resolve(options.projectRoot??process.cwd());
-  const deadline=performance.now()+1500;
-  try{return runSync(root,inspectSteps(symbolQuery,options,root,syncSymbolIndex(root),deadline),deadline);}
+  function inspect(scope:QueryScope){
+    const deadline=performance.now()+1500;
+    return runSync(root,inspectSteps(symbolQuery,options,root,scope,deadline),deadline);
+  }
+  try{return inspect(syncSymbolIndex(root));}
   catch(error){if(!(error instanceof GitScopeError))throw error;
-    return runSync(root,inspectSteps(symbolQuery,options,root,failedGitScope(cachedScope(root),error),deadline),deadline);
+    return inspect(failedGitScope(cachedScope(root),error));
   }
 }
 export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number},resolved:string,scope:QueryScope,deadline=performance.now()+1500, observeTrace?:(trace:QueryTrace)=>void):QuerySteps<InspectResult[]> {
@@ -29,7 +32,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
   const coverage = queryCoverage(scope);
   const search = searchFrontier(resolved, scope,coverage,deadline);
   function finish(results: InspectResult[]) {
-    if (coverage.incomplete()) scope.degraded=true;
+    if (coverage.incomplete("source-size-limit")) scope.degraded=true;
     const trace = coverage.trace();
     if (trace) observeTrace?.(trace);
     return results.map(result=>({...result,trace}));
@@ -55,7 +58,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
     }
   } else {
     yield* search([name]);
-    if (scope.mode === "jit" && !coverage.incomplete() && name && !queryLookup(index).symbolByName.has(name)) {
+    if (scope.mode === "jit" && !coverage.incomplete("source-size-limit") && name && !queryLookup(index).symbolByName.has(name)) {
       // Partial queries can match a mixed-case declaration or only its path.
       const lower = symbolQuery.toLowerCase();
       const files=new Set<string>();

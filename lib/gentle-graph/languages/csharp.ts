@@ -101,25 +101,32 @@ export const csharp: LanguageAdapter = {
     // single-line statement bodies (not directives, raw/interpolated strings,
     // declarations, method groups, bindings, or constructor dependency hints).
     const lexicalSites = !/^\s*#/m.test(code) && !/"""|\$@?"|@\$"/.test(content);
+    const dynamicReceivers = new Set(Array.from(code.matchAll(/\bdynamic\s+(\w+)/g), m => m[1]));
     const statement = /^\s*(?:return\s+)?(?:await\s+)?(?:(global::(?:\w+\.)+|\w+(?:\?\.|\.))\s*)?(\w+)\s*\(([^;]*)\)\s*;\s*$/;
     for (const method of result.symbols.filter(s => s.kind === "method")) {
       if (lexicalSites) {
         const start = method.line - 1;
-        let opened = false, depth = 0;
+        let depth = 0, executableDepth = 1;
+        let pendingIf = false;
         for (let n = start; n < method.endLine; n++) {
           const line = clean[n];
-          if (!opened && line.includes("{")) opened = true;
-          // Only at the method body's own lexical depth, not inside a local function.
-          const call = depth === 1 ? line.match(statement) : null;
-          if (call && method.calls.includes(call[2])) {
-            const receiver = call[1];
+          // Recognize braced if bodies, but not nested local functions or lambdas.
+          const call = depth === executableDepth ? line.match(statement) : null;
+          const receiver = call?.[1];
+          const global = receiver?.startsWith("global::");
+          if (call && (depth === 1 || global) && method.calls.includes(call[2])
+            && (!receiver || global || !dynamicReceivers.has(receiver.replace(/\??\.$/, "")))) {
             const noArguments = !lines[n].slice(line.indexOf("(") + 1, line.lastIndexOf(")")).trim();
-            const identity = receiver?.startsWith("global::") && noArguments ? `${receiver}${call[2]}` : undefined;
+            const identity = depth === 1 && global && noArguments ? `${receiver}${call[2]}` : undefined;
             method.sites ??= [];
             method.sites.push({ role: "Call", target: call[2], line: n + 1,
               ...(identity ? { qualified: identity } : {}), ...(receiver ? { text: receiver } : {}) });
           }
-          if (opened) for (const ch of line) depth += ch === "{" ? 1 : ch === "}" ? -1 : 0;
+          if (depth === executableDepth && (/^\s*if\s*\(.*\)\s*\{\s*$/.test(line)
+            || (pendingIf && /^\s*\{\s*$/.test(line)))) executableDepth++;
+          if (line.trim()) pendingIf = depth === executableDepth && /^\s*if\s*\(.*\)\s*$/.test(line);
+          for (const ch of line) depth = Math.max(0, depth + Number(ch === "{") - Number(ch === "}"));
+          executableDepth = Math.max(1, Math.min(executableDepth, depth));
         }
       }
       const owner = method.name.split(".")[0];

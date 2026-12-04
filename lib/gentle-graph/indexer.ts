@@ -219,7 +219,7 @@ function likelyMinified(content: string): boolean {
   return false;
 }
 
-export function indexSpecificFiles(projectRoot: string, files: Iterable<string>, options: { index?:GraphIndex; prepared?:Record<string,FileNode>; followImports?: number; paths?: Set<string>; preview?: boolean; fullParseFiles?: Set<string>; deferSave?: Set<string>; deadline?:number } = {}) {
+export function indexSpecificFiles(projectRoot: string, files: Iterable<string>, options: { index?:GraphIndex; prepared?:Record<string,FileNode>; followImports?: number; paths?: Set<string>; preview?: boolean; fullParseFiles?: Set<string>; deferSave?: Set<string>; deadline?:number; onSourceSizeLimit?: () => void } = {}) {
   const root = path.resolve(projectRoot);
   const index = options.index ?? loadGraphIndex(root);
   const paths = options.paths ?? new Set(listWorkspaceFiles(root).knownFiles);
@@ -232,7 +232,8 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
     if (!paths.has(file)) return;
     const abs = path.join(root, file);
     const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.size > MAX_SOURCE_BYTES) return;
+    if (!stat?.isFile()) return;
+    if (stat.size > MAX_SOURCE_BYTES) { options.onSourceSizeLimit?.(); return; }
     const preview = options.preview && !options.fullParseFiles?.has(file);
     const surfaceRevision = sourceSurfaceRevision(file);
     const reusable = cached && cached.sha256.startsWith(surfaceRevision) && (!cached.preview || preview);

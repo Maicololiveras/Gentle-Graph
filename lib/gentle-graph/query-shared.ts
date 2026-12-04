@@ -49,7 +49,7 @@ export function queryCoverage(scope: QueryScope) {
   if (scope.degraded && !reasons.size) reasons.add("scope-unavailable");
   return {
     mark(reason: QueryPartialReason) { reasons.add(reason); },
-    incomplete: () => reasons.size > 0,
+    incomplete: (except?: QueryPartialReason) => reasons.size > Number(except !== undefined && reasons.has(except)),
     trace(): QueryTrace | undefined {
       return scope.trace || reasons.size ? mergeTrace(scope.trace ?? {}, undefined, ...reasons) : undefined;
     },
@@ -90,7 +90,8 @@ export function searchFrontier(root: string, scope: QueryScope, coverage=queryCo
     }
     if (!hits && (reply || scope.git)) { scope.degraded=true;complete = true;return false; }
     const files = new Set(hits ?? scope.knownFiles);
-    const {stats} = indexSpecificFiles(root, files, { index:scope.index, paths: scope.paths, followImports: hits?.some(f=>f.endsWith(".xaml"))?1:0,deadline });
+    const {stats} = indexSpecificFiles(root, files, { index:scope.index, paths: scope.paths, followImports: hits?.some(f=>f.endsWith(".xaml"))?1:0,
+      deadline, onSourceSizeLimit:()=>coverage.mark("source-size-limit") });
     if (stats.scanned < files.size) coverage.mark("deadline");
     if (!hits) complete = true;
     return true;
