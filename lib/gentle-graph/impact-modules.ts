@@ -7,7 +7,8 @@ import {stripCommentsAndStrings} from "./languages/lexer-core.ts";
 import {resolveImport} from "./languages/registry.ts";
 import {indexSpecificFiles, type syncGraphIndex} from "./indexer.ts";
 import {symbolNames,saveGraphIndex} from "./store.ts";
-import type {CodeSymbol,SymbolRef} from "./types.ts";
+import type {CodeSymbol,SymbolRef,QueryPartialReason} from "./types.ts";
+import type {QueryCoverage} from "./query-shared.ts";
 
 export const moduleProjection = Symbol("relative module specifiers");
 export const jsModule=(file:string)=>/\.[cm]?[jt]sx?$/.test(file);
@@ -55,21 +56,28 @@ function edgesOf(root:string,file:string,text:string,paths:Set<string>,projected
 type Scope=ReturnType<typeof syncGraphIndex>;
 export class ModuleReadBatch {
   readonly files: string[];
-  constructor(files: string[]) { this.files=files; }
+  readonly mark: (reason: QueryPartialReason)=>void;
+  constructor(files: string[], mark: (reason: QueryPartialReason)=>void) { this.files=files;this.mark=mark; }
 }
 
 const fileLimit = 256 * 1024;
-export function readModuleBatchSync(root:string, files:string[], deadline:number):string[]{
-  return files.map(file=>{
-    if(performance.now()>=deadline)return "";
+function readableModule(stat:fs.Stats, batch:ModuleReadBatch) {
+  if (!stat.isFile()) { batch.mark("scope-unavailable"); return false; }
+  if (stat.size>fileLimit) { batch.mark("source-size-limit"); return false; }
+  return true;
+}
+export function readModuleBatchSync(root:string, batch:ModuleReadBatch, deadline:number):string[]{
+  return batch.files.map(file=>{
+    if(performance.now()>=deadline){batch.mark("deadline");return "";}
     try{
       const abs=path.join(root,file),stat=fs.lstatSync(abs);
-      return stat.isFile() && stat.size<=fileLimit ? fs.readFileSync(abs,"utf8") : "";
-    }catch{return "";}
+      return readableModule(stat,batch) ? fs.readFileSync(abs,"utf8") : "";
+    }catch{batch.mark("scope-unavailable");return "";}
   });
 }
 
-export async function readModuleBatch(root:string, files:string[], deadline:number):Promise<string[]>{
+export async function readModuleBatch(root:string, batch:ModuleReadBatch, deadline:number):Promise<string[]>{
+  const {files}=batch;
   const output=new Array<string>(files.length).fill("");
   let cursor=0;
   async function readLane(){
@@ -77,15 +85,16 @@ export async function readModuleBatch(root:string, files:string[], deadline:numb
       const i=cursor++,abs=path.join(root,files[i]);
       try{
         const stat=await fs.promises.lstat(abs);
-        if(stat.isFile() && stat.size<=fileLimit)output[i]=await fs.promises.readFile(abs,"utf8");
-      }catch{ /* The working tree can change after Git's projection. */ }
+        if(readableModule(stat,batch))output[i]=await fs.promises.readFile(abs,"utf8");
+      }catch{batch.mark("scope-unavailable");}
     }
   }
   await Promise.all(Array.from({length:Math.min(16,files.length)}, readLane));
+  if(cursor<files.length)batch.mark("deadline");
   return output;
 }
 
-export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:string[]|null,deadline:number){
+export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:string[]|null,deadline:number,coverage:QueryCoverage){
   const candidates=new Map<string,Set<string>>();
   const resolvedSpecs=new Map<string,Map<string,string>>();
   let file=rows?.[0];
@@ -99,10 +108,10 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
       const dependency=resolveImport(file,spec,scope.paths,root);
       if(dependency){
         let specs=resolvedSpecs.get(file);
-        if(!specs)resolvedSpecs.set(file,specs=new Map());
+        if(!specs){specs=new Map();resolvedSpecs.set(file,specs);}
         specs.set(spec,dependency);
         let files=candidates.get(dependency);
-        if(!files)candidates.set(dependency,files=new Set());
+        if(!files){files=new Set();candidates.set(dependency,files);}
         files.add(file);
       }
     }
@@ -119,7 +128,7 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
       const dependency=resolveImport(file,spec,scope.paths,root);
       if(!dependency)continue;
       let files=candidates.get(dependency);
-      if(!files)candidates.set(dependency,files=new Set());
+      if(!files){files=new Set();candidates.set(dependency,files);}
       files.add(file);
     }
   }
@@ -138,7 +147,7 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
         files.push(candidate);
       }
     }
-    const texts:string[]|null=files.length ? yield new ModuleReadBatch(files) : [];
+    const texts=files.length ? coverage.rows(yield new ModuleReadBatch(files,coverage.mark)) : [];
     if(!texts)break;
     for(const [i,file] of files.entries()){
       const text=texts[i];
@@ -146,7 +155,7 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
       textByFile.set(file,text);
       for(const edge of edgesOf(root,file,text,scope.paths,resolvedSpecs.get(file))){
         let edges=inbound.get(edge.dependency);
-        if(!edges)inbound.set(edge.dependency,edges=[]);
+        if(!edges){edges=[];inbound.set(edge.dependency,edges);}
         edges.push(edge);
       }
     }
@@ -161,6 +170,8 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
     frontier=next;
   }
 
+  if(frontier.length && performance.now()>=deadline)coverage.mark("deadline");
+  const moduleCallers=new Map<CodeSymbol,CodeSymbol[]>();
   const directCallers:SymbolRef[]=[],transitiveCallers:SymbolRef[]=[];
   const found=new Set(roots.map(s=>s.id));
   const operations=roots.map(symbol=>({symbol,hop:0}));
@@ -175,8 +186,8 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
     }
     const body=lines.slice(symbol.line-1,symbol.endLine).join("\n");
     for(const name of names){
-      const prefix=namespace?namespace.replace(/[$]/g,"\\$&")+"\\s*(?:\\?\\.|\\.)\\s*":"";
-      const re=new RegExp("(?:^|[^\\w$])("+prefix+name.replace(/[$]/g,"\\$&")+")\\s*(?:\\?\\.\\s*)?[<(]","g");
+      const prefix=namespace?`${namespace.replace(/[$]/g,"\\$&")}\\s*(?:\\?\\.|\\.)\\s*`:"";
+      const re=new RegExp(`(?:^|[^\\w$])(${prefix}${name.replace(/[$]/g,"\\$&")})\\s*(?:\\?\\.\\s*)?[<(]`,"g");
       for(const match of body.matchAll(re)){
         const before=body.slice(0,match.index+match[0].indexOf(match[1])).trimEnd();
         if(!before.endsWith("."))return true;
@@ -184,12 +195,15 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
     }
     return false;
   }
-  function addCallers(file:string,names:Set<string>,hop:number,namedImport=false,namespace?:string){
+  function addCallers(target:CodeSymbol,file:string,names:Set<string>,hop:number,namedImport=false,namespace?:string){
     const node=scope.index.files[file];
     for(const symbol of node?.symbols??[]){
       const calls=namedImport ? symbol.importCallees??symbol.calls : symbol.calls;
-      if(found.has(symbol.id) || !calls.some(c=>names.has(c)))continue;
+      if(!calls.some(c=>names.has(c)))continue;
       if((namespace || (namedImport && !symbol.importCallees)) && !usesBinding(symbol,names,namespace))continue;
+      const callers=moduleCallers.get(target);
+      if(callers)callers.push(symbol);else moduleCallers.set(target,[symbol]);
+      if(found.has(symbol.id))continue;
       found.add(symbol.id);
       operations.push({symbol,hop});
       (hop===1?directCallers:transitiveCallers).push({file,name:symbol.name,line:symbol.line,hop});
@@ -224,14 +238,14 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
     let re=invocations.get(name);
     if(!re){
       // Generic arguments can nest. A '<' leaves the candidate for the real parser.
-      re=new RegExp("(?:^|[^\\w$])"+name.replace(/[$]/g,"\\$&")+"\\s*(?:\\?\\.\\s*)?(?:[<(]|/\\*|//)");
+      re=new RegExp(`(?:^|[^\\w$])${name.replace(/[$]/g,"\\$&")}\\s*(?:\\?\\.\\s*)?(?:[<(]|/\\*|//)`);
       invocations.set(name,re);
     }
     return re.test(textByFile.get(file)??"");
   }
   for(const {symbol,hop} of operations){
-    if(performance.now()>=deadline)break;
-    addCallers(symbol.file,new Set(symbolNames(symbol.name)),hop+1);
+    if(performance.now()>=deadline){coverage.mark("deadline");break;}
+    addCallers(symbol,symbol.file,new Set(symbolNames(symbol.name)),hop+1);
 
     const member=symbol.kind==="method"? symbol.name.split(".").at(-1):undefined;
     const name=member?symbol.name.split(".")[0]:symbol.name;
@@ -256,7 +270,7 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
           parsed.add(edge.file);
           indexSpecificFiles(root,[edge.file],{index:scope.index,paths:scope.paths,deadline,deferSave:changed});
         }
-        addCallers(edge.file,new Set([call]),hop+1,!member && !!alias && !edge.namespace,member?undefined:edge.namespace);
+        addCallers(symbol,edge.file,new Set([call]),hop+1,!member && !!alias && !edge.namespace,member?undefined:edge.namespace);
       }
     }
   }
@@ -264,21 +278,23 @@ export function* moduleImpact(root:string,scope:Scope,roots:CodeSymbol[],rows:st
     try{saveGraphIndex(root,scope.index,changed);}catch{ /* Read-only projects retain the session index. */ }
   }
   return {origins,affectedFiles:[...reachable].filter(file=>!origins.has(file)),
-    directCallers,transitiveCallers,contracts:[] as string[]};
+    directCallers,transitiveCallers,moduleCallers,contracts:[] as string[]};
 }
 
 // Git can return hundreds of call sites, comments or test strings for a unique
 // declaration. Identify likely JS declaration files before invoking a parser.
-export function possibleModuleDefinitions(root:string,hits:string[],symbol:string){
+export function possibleModuleDefinitions(root:string,hits:string[],symbol:string,coverage:QueryCoverage){
   if(!/^[$\w]+$/.test(symbol))return [];
   const name=symbol.replace(/[$]/g,"\\$&");
-  const declaration=new RegExp("\\b(?:function\\s*\\*?\\s*|(?:class|interface|type|const|var|let)\\s+)"+name+"(?![\\w$])");
+  const declaration=new RegExp(`\\b(?:function\\s*\\*?\\s*|(?:class|interface|type|const|var|let)\\s+)${name}(?![\\w$])`);
   return hits.filter(file=>{
     if(!jsModule(file))return true;
     try{
       const abs=path.join(root,file);
       const stat=fs.lstatSync(abs);
-      return stat.isFile() && stat.size<=256*1024 && declaration.test(fs.readFileSync(abs,"utf8"));
-    }catch{return false;}
+      if(!stat.isFile()){coverage.mark("scope-unavailable");return false;}
+      if(stat.size>fileLimit){coverage.mark("source-size-limit");return false;}
+      return declaration.test(fs.readFileSync(abs,"utf8"));
+    }catch{coverage.mark("scope-unavailable");return false;}
   });
 }

@@ -140,47 +140,68 @@ export function verifiedRacyFolders(root:string, layout:GitLayout, files:string[
 // Windows Git indexes may store timestamps at whole-second precision. For
 // timestamp ties compare working bytes with the indexed blob. A transformed,
 // missing, oversized or uncertain file remains a candidate for the graph.
-export async function trackedGuideChanges(root:string,layout:GitLayout,source:(file:string)=>boolean){
+export function prepareTrackedGuideChanges(root:string,layout:GitLayout){
   const indexPath=path.join(layout.dir,"index");
-  const before=fs.statSync(indexPath,{bigint:true,throwIfNoEntry:false});
-  if(!before)return;
+  function indexStat(){
+    try{return fs.statSync(indexPath,{bigint:true,throwIfNoEntry:false});}
+    catch{return;}
+  }
+  const before=indexStat();
+  if(!before?.isFile())return;
   const offsets:number[]=[];
   let data:Buffer;
-  const files=readTrackedIndexPaths(root,layout,(_file,bytes,offset)=>{data=bytes;offsets.push(offset);});
-  if(!files || files.length>5000)return;
-  const changed:string[]=[];
-  let next=0;
-  const second=1000000000n;
-  const prefix=root+path.sep;
-  async function scan(){
-    while(next<files!.length){
-      const i=next++,file=files![i],offset=offsets[i];
-      const abs=prefix+file;
-      try{
-        const stat=await new Promise<fs.BigIntStats>((resolve,reject)=>fs.lstat(abs,{bigint:true},(e,v)=>e?reject(e):resolve(v)));
-        const mtime=BigInt(data.readUInt32BE(offset+8));
-        const ns=data.readUInt32BE(offset+12);
-        const mode=data.readUInt32BE(offset+24);
-        if(stat.isFile() && (mode&0o170000)===0o100000 && stat.size===BigInt(data.readUInt32BE(offset+36))){
-          const birth=BigInt(data.readUInt32BE(offset));
-          if(stat.birthtimeNs/second===birth && stat.mtimeNs/second===mtime &&
-              (!ns || stat.mtimeNs%second===BigInt(ns)) &&
-              (mtime<before!.mtimeNs/second || (ns!==0 && data.readUInt32BE(offset+4)!==0 &&
-               stat.birthtimeNs===birth*second+BigInt(data.readUInt32BE(offset+4)) && stat.mtimeNs<before!.mtimeNs)) &&
-              stat.ctimeNs<before!.mtimeNs)continue;
-          if(source(file) && stat.size<=256n*1024n){
-            const bytes=await new Promise<Buffer>((resolve,reject)=>fs.readFile(abs,(e,v)=>e?reject(e):resolve(v)));
-            const digest=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest();
-            if(digest.equals(data.subarray(offset+40,offset+60)))continue;
+  const files=readTrackedIndexPaths(root,layout,(_file,bytes,offset)=>{
+    data=bytes;
+    if(offsets.length<5000)offsets.push(offset);
+  });
+  if(!files)return;
+  const scanChanges=files.length>5000 ? undefined : async (source:(file:string)=>boolean)=>{
+    const changed:string[]=[];
+    let next=0;
+    const second=1000000000n;
+    const prefix=root+path.sep;
+    async function scan(){
+      while(next<files.length){
+        const i=next++,file=files[i],offset=offsets[i];
+        const abs=prefix+file;
+        try{
+          const stat=await new Promise<fs.BigIntStats>((resolve,reject)=>fs.lstat(abs,{bigint:true},(e,v)=>e?reject(e):resolve(v)));
+          const mtime=BigInt(data.readUInt32BE(offset+8));
+          const ns=data.readUInt32BE(offset+12);
+          const mode=data.readUInt32BE(offset+24);
+          if(stat.isFile() && (mode&0o170000)===0o100000 && stat.size===BigInt(data.readUInt32BE(offset+36))){
+            const birth=BigInt(data.readUInt32BE(offset));
+            if(stat.birthtimeNs/second===birth && stat.mtimeNs/second===mtime &&
+                (!ns || stat.mtimeNs%second===BigInt(ns)) &&
+                (mtime<before.mtimeNs/second || (ns!==0 && data.readUInt32BE(offset+4)!==0 &&
+                 stat.birthtimeNs===birth*second+BigInt(data.readUInt32BE(offset+4)) && stat.mtimeNs<before.mtimeNs)) &&
+                stat.ctimeNs<before.mtimeNs)continue;
+            if(source(file) && stat.size<=256n*1024n){
+              const bytes=await new Promise<Buffer>((resolve,reject)=>fs.readFile(abs,(e,v)=>e?reject(e):resolve(v)));
+              const digest=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest();
+              if(digest.equals(data.subarray(offset+40,offset+60)))continue;
+            }
           }
-        }
-      }catch{/* A missing or concurrently replaced file must be revisited. */}
-      changed.push(file);
+        }catch{/* A missing or concurrently replaced file must be revisited. */}
+        changed.push(file);
+      }
     }
+    await Promise.all(Array.from({length:16},scan));
+    return changed;
+  };
+  function isCurrent(){
+    const after=indexStat();
+    return !!after && before!.dev===after.dev && before!.ino===after.ino && before!.size===after.size &&
+      before!.ctimeNs===after.ctimeNs && before!.mtimeNs===after.mtimeNs;
   }
-  await Promise.all(Array.from({length:16},scan));
-  const after=fs.statSync(indexPath,{bigint:true,throwIfNoEntry:false});
-  if(before.ctimeNs===after?.ctimeNs && before.ino===after.ino)return {files,changed};
+  return {files,scanChanges,isCurrent};
+}
+
+export async function trackedGuideChanges(root:string,layout:GitLayout,source:(file:string)=>boolean){
+  const prepared=prepareTrackedGuideChanges(root,layout);
+  if(!prepared?.scanChanges)return;
+  const changed=await prepared.scanChanges(source);
+  if(prepared.isCurrent())return {files:prepared.files,changed};
 }
 
 // A directory listing can prove that there are no untracked entries without

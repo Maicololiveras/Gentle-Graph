@@ -9,6 +9,10 @@ Call `graph_guide(intent)` first, before grep or read, when locating code, calle
 
 After `graph_guide`, use `read` with `offset` and `limit` on the reported `L<start>-<end>` ranges. Widen the range if you need more context.
 
+For open-ended queries, apply this rule: “si el Top 3 de una consulta abierta no conecta síntoma → punto de entrada → operación concreta, no delimites el cambio con eso; afiná por ruta, evento o símbolo y verificá las líneas”.
+
+External execution through `.vbs`, `.bat`, or Windows Registry entries is outside the static graph. Their absence from a result is not evidence that they do not run.
+
 When you already know the file, read the relevant range directly. Use `rg` or `grep` for a literal match. Reuse evidence from earlier calls.
 
 Keep queries in the assigned worktree. Use `graph_register_pattern` to record confirmed reuse decisions that should guide future work.
