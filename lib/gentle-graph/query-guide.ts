@@ -226,12 +226,19 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   });
   // Only change the displayed lead on positive evidence. Module membership
   // and the dependency tie-break remain rankModules' responsibility.
-  const primary=ranked.reduce((best,row)=>!best || row.priority>best.priority?row:best,ranked[0]);
-  if(primary && primary!==ranked[0]){
+  const entryRow=ranked[0];
+  const primary=ranked.reduce((best,row)=>!best || row.priority>best.priority?row:best,entryRow);
+  if(primary && primary!==entryRow){
+    // A promoted dependency owns the work; keep its unambiguous entry caller
+    // as the coordinate of the original module, not an unrelated export.
+    if(primary.priority===1 && primary.symbol && !entryRow.site &&
+       lookup.symbolByName.get(primary.symbol.name)?.length===1){
+      const callers=callersOf(primary.symbol).filter(s=>s.exported && s.file===entryRow.module.file);
+      if(callers.length===1)entryRow.symbol=callers[0];
+    }
     const i=guide.recommendedModules.indexOf(primary.module);
     guide.recommendedModules.splice(i,1);
     guide.recommendedModules.unshift(primary.module);
-
   }
   const testAnchors=new Map<string,{literals:string[]; constant:boolean}>();
   for (const {module,symbol,named,constant,site} of ranked) {

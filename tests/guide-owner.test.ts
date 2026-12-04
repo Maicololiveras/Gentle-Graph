@@ -66,6 +66,28 @@ for (const [i, intent] of intents.entries()) it(`keeps the overlay owner and dis
   }
 });
 
+it('keeps the discovery coordinate when an imported overlay becomes the guide lead',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-promoted-caller-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const files={
+    'lib/agents-config.ts': "import {loadToolOverlays,applyToolOverlay} from './agent-tool-overlay.ts';\nexport function discoverAgentsIn(){return applyToolOverlay(loadToolOverlays());}\nexport function parseModelRef(){\n  return 1;\n}\nexport function listAgentWarnings(){}\nexport function globalProjectConfiguration(){}\nexport function discoverUnknownAgentKeys(){}\n",
+    'lib/agent-tool-overlay.ts': 'export function loadToolOverlays(){\n  return [];\n}\nexport function applyToolOverlay(value:unknown){return value;}\n',
+    'lib/consumer.ts': "import {parseModelRef} from './agents-config.ts';\nexport function useModels(){return parseModelRef();}\n",
+    'tests/agents-config.test.ts': "import {discoverAgentsIn} from '../lib/agents-config.ts';\nit('discovers agents',()=>discoverAgentsIn());\n",
+    'tests/agent-tool-overlay.test.ts': "import {loadToolOverlays} from '../lib/agent-tool-overlay.ts';\nit('loads overlays',()=>loadToolOverlays());\n",
+  };
+  for(const [file,body] of Object.entries(files)){
+    const target=path.join(root,file);
+    fs.mkdirSync(path.dirname(target),{recursive:true});
+    fs.writeFileSync(target,body);
+  }
+  const intent='subagent tool grants configuration global project discovery agent unknown warnings per-key API';
+  const text=formatGuide(graphGuide(intent,{projectRoot:root}));
+  assert.match(text.split('\n')[0],/^lib\/agent-tool-overlay\.ts loadToolOverlays L1-3 <- lib\/agents-config\.ts:2 /);
+  assert.match(text,/^lib\/agents-config\.ts discoverAgentsIn L2-2 .*tests\/agents-config\.test\.ts/m);
+  assert.doesNotMatch(text,/^lib\/agents-config\.ts parseModelRef/m);
+});
+
 it('keeps both named operations and the literal coordinate', t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-literal-range-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -152,19 +174,31 @@ it('packs the exact primary read and evidence before expensive optional UTF-8 ro
   }
 });
 
+function assertPortableFixturePath(file:string,expectedBytes:number){
+  assert.equal(Buffer.byteLength(file),expectedBytes);
+  assert.ok(file.split('/').every(component=>Buffer.byteLength(component)<100),file);
+}
+
 it('only resolves test ranges for rows that survive the publication budget',t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-unpublished-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  const cases=[['orders','saveOrder'],[`orders-a-${'字'.repeat(102)}`,'ordersAlpha'],[`orders-b-${'界'.repeat(102)}`,'ordersBeta']];
+  const nestedStem=(prefix:string,character:string)=>{
+    const dir=character.repeat(25);
+    return `${dir}/${dir}/${dir}/${prefix}${character.repeat(26)}`;
+  };
+  const cases=[['orders','saveOrder'],[nestedStem('orders-a-','字'),'ordersAlpha'],[nestedStem('orders-b-','界'),'ordersBeta']];
   for(const [stem,name] of cases){
+    assertPortableFixturePath(`${stem}.ts`,name==='saveOrder'?9:318);
+    assertPortableFixturePath(`${stem}.test.ts`,name==='saveOrder'?14:323);
+    fs.mkdirSync(path.dirname(path.join(root,stem)),{recursive:true});
     fs.writeFileSync(path.join(root,`${stem}.ts`),`export function ${name}(){return 1;}`);
-    fs.writeFileSync(path.join(root,`${stem}.test.ts`),`import {${name}} from './${stem}.ts'; it('works',()=>${name}());`);
+    fs.writeFileSync(path.join(root,`${stem}.test.ts`),`import {${name}} from './${path.posix.basename(stem)}.ts'; it('works',()=>${name}());`);
   }
   const original=fs.readFileSync;
   const readTests=new Set<string>();
   const names=new Set(cases.map(([stem])=>`${stem}.test.ts`));
   fs.readFileSync=((...args:Parameters<typeof original>)=>{
-    const name=path.basename(String(args[0]));
+    const name=path.relative(root,String(args[0])).split(path.sep).join('/');
     if(names.has(name) && new Error().stack?.includes('guideSyntax'))readTests.add(name);
     return original(...args);
   }) as typeof original;
@@ -181,8 +215,11 @@ it('only resolves test ranges for rows that survive the publication budget',t=>{
 it('drops the optional caller before a feasible primary exact test range',t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-tight-range-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  const owner=`orders-${'界'.repeat(91)}.ts`,test='t.test.ts';
+  const dir='界'.repeat(25),short='界'.repeat(20);
+  const owner=`${dir}/${dir}/${short}/orders-${short}.ts`,test='t.test.ts';
+  assertPortableFixturePath(owner,283);
   const caller=`${'c'.repeat(94)}.ts`;
+  fs.mkdirSync(path.dirname(path.join(root,owner)),{recursive:true});
   fs.writeFileSync(path.join(root,owner),'export function saveOrder(){\n  return 1;\n}\n');
   fs.writeFileSync(path.join(root,test),`import {saveOrder} from './${owner}';\n\nit('orders',()=>{\n  saveOrder();\n});\n`);
   fs.writeFileSync(path.join(root,caller),`import {saveOrder} from './${owner}';\nexport function dispatch(){return saveOrder();}\n`);
@@ -217,6 +254,7 @@ it('keeps order_dispatch_state at L120 outside an unrelated L1 export',t=>{
 for(const [kind,statement,ext='ts'] of [
   ['real alias call','assert.equal(persist(), 1);','ts'],
   ['real alias call in JavaScript','assert.equal(persist(), 1);','js'],
+  ['real alias call between divisions','const half=8 / 2; persist(); const quarter=half / 2; assert.equal(quarter,2);'],
   ['identifier without call','assert.ok(persist);'],
   ['incidental string/comment','console.log("saveOrder"); // persist()'],
   ['shadowed binding','const persist = () => 2; assert.equal(persist(), 2);'],
