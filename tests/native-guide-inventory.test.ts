@@ -15,7 +15,7 @@ function put(root:string,file:string,text:string) {
   fs.mkdirSync(path.dirname(absolute),{recursive:true});
   fs.writeFileSync(absolute,text);
 }
-function fixture(t:TestContext) {
+function fixture(t:TestContext,extraTracked: string[] = []) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gg-native-guide-"));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:8,retryDelay:100}));
   const repo=path.join(root,"repo"), linked=path.join(root,"linked");
@@ -24,6 +24,7 @@ function fixture(t:TestContext) {
   git(repo,"config","core.autocrlf","false");
   git(repo,"config","index.version","2");
   for(let i=0;i<510;i++)put(repo,`fixtures/file-${i}.txt`,"");
+  for (const file of extraTracked) put(repo,file,"");
   put(repo,".gitignore","ignored/\n.gentle-graph/\n");
   for(const file of ["fresh", "staged", "unstaged", "deleted"])
     put(repo,`${file}.ts`,`export function ${file}Token() { return true; }\n`);
@@ -47,14 +48,22 @@ function padIndex(root:string) {
   return file;
 }
 
-function probe(root:string,term?:string,replace?:{index:string;replacement:string}) {
+function probe(root:string,term?:string,replace?:{index:string;replacement:string},traceFlags=false) {
   const trace=path.join(path.dirname(root),"git-trace.jsonl");
   fs.rmSync(trace,{force:true});
   const run=spawnSync(process.execPath,["-"],{
     input:`import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
-const {GG_FIXTURE:root,GG_TERM:term,GG_INDEX:index,GG_REPLACEMENT:replacement}=process.env;
+const {GG_FIXTURE:root,GG_TERM:term,GG_INDEX:index,GG_REPLACEMENT:replacement,GG_TRACE_FLAGS:traceFlags}=process.env;
+let flagReads=0;
+if (traceFlags) {
+  const read=Buffer.prototype.readUInt16BE;
+  Buffer.prototype.readUInt16BE=function(...args){
+    if (new Error().stack?.includes('git-index-paths.ts:')) flagReads++;
+    return Reflect.apply(read,this,args);
+  };
+}
 if (replacement) {
   // Replace the real index after the first real Git status, before the caller
   // can validate the snapshot. No fabricated Git output or wall-clock race.
@@ -76,11 +85,12 @@ if (term) {
   console.log(JSON.stringify({modules:guide.recommendedModules.map(x=>x.file)}));
 } else {
   const {gitWorkspaceInventory}=await import('./lib/gentle-graph/git-scope.ts');
-  console.log(JSON.stringify({inventory:gitWorkspaceInventory(root)}));
+  console.log(JSON.stringify({inventory:gitWorkspaceInventory(root),flagReads}));
 }`,
     cwd:fileURLToPath(new URL("../",import.meta.url)),encoding:"utf8",windowsHide:true,
     env:{...process.env,GG_FIXTURE:root,GG_TERM:term??"",GG_INDEX:replace?.index??"",
-      GG_REPLACEMENT:replace?.replacement??"",GIT_TRACE2_EVENT:trace,GIT_OPTIONAL_LOCKS:"1"},
+      GG_REPLACEMENT:replace?.replacement??"",GG_TRACE_FLAGS:traceFlags?"1":"",
+      GIT_TRACE2_EVENT:trace,GIT_OPTIONAL_LOCKS:"1"},
   });
   assert.ifError(run.error);
   assert.equal(run.status,0,run.stderr);
@@ -118,6 +128,17 @@ it("uses one cache-compatible status and no ls-files in a fresh public guide wit
   const {inventory,inventoryCommands}=probe(linked);
   assert.deepEqual(inventory,{files:expected,untracked:[],dirty:[]});
   assert.deepEqual(inventoryCommands,["--untracked-files=normal"]);
+});
+
+it("reads only the necessary bytes of validated index entries and preserves Git paths",t=>{
+  const {linked}=fixture(t,["layout/with space.ts","layout/copiá 字.ts",`layout/${"ñ".repeat(47)}.ts`]);
+  const expected=git(linked,"ls-files","-z","--cached").split("\0").filter(Boolean);
+  const index=padIndex(linked), before=fs.readFileSync(index);
+  const {inventory,inventoryCommands,flagReads}=probe(linked,undefined,undefined,true);
+  assert.deepEqual(inventory,{files:expected,untracked:[],dirty:[]});
+  assert.deepEqual(inventoryCommands,["--untracked-files=normal"]);
+  assert.deepEqual(fs.readFileSync(index),before);
+  assert.equal(flagReads,0);
 });
 
 it("only expands status for collapsed untracked directories and preserves staged and unstaged paths",t=>{

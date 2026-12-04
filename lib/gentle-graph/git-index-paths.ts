@@ -32,11 +32,13 @@ export function readTrackedIndexPaths(
     let offset = 12;
     for (let i=0; i<count; i++) {
       if (offset + 62 >= end) return;
-      const flags = bytes.readUInt16BE(offset + 60);
+      // The fixed header is already in bounds. Read just the big-endian
+      // flag bytes and the mode's type nibble, not the unused mode bits.
+      const flagsHigh = bytes[offset + 60];
       // Assume-unchanged entries, unmerged stages, extended flags and
       // sparse directory entries use the Git CLI path.
-      if ((flags & 0xf000) || (bytes.readUInt32BE(offset + 24) & 0xf000) === 0x4000) return;
-      const length = flags & 0xfff;
+      if ((flagsHigh & 0xf0) || (bytes[offset + 26] & 0xf0) === 0x40) return;
+      const length = ((flagsHigh & 0x0f) << 8) | bytes[offset + 61];
       if (length === 0 || length === 0xfff) return;
       const start = offset + 62, stop = start + length;
       if (stop >= end || bytes[stop] !== 0) return;
@@ -44,7 +46,7 @@ export function readTrackedIndexPaths(
       if (/^(?:\/|[A-Za-z]:)|\\|\0|(?:^|\/)(?:\.\.?|\.git)(?:\/|$)/i.test(file)) return;
       files[i] = file;
       onEntry?.(file,bytes,offset);
-      offset += Math.ceil((63 + length) / 8) * 8;
+      offset += (63 + length + 7) & ~7; // Align the header, pathname and NUL to 8 bytes.
     }
     while (offset < end) {
       // Uppercase extension signatures are optional. Mandatory extensions
