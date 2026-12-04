@@ -1,6 +1,8 @@
 import {protocolLiterals} from "./protocol-name.ts";
 import { literalSites, containingSymbol} from "./protocol-literal.ts";
-import {gitGrepFilesSync,GitScopeError} from "./git-scope.ts";
+import {gitGrepFilesSync,gitTextSync,GitScopeError} from "./git-scope.ts";
+import {httpRouteSearchTerms,httpRouteSites,parseHttpIntent,scoreHttpRoutes,type HttpIntent} from "./http-route-evidence.ts";
+import {guideCallCohesion} from "./guide-call-cohesion.ts";
 import {coChanged} from "./history.ts";
 import {existingBackend,sqliteBackend} from "./sqlite-backend.ts";
 import path from "node:path";
@@ -16,7 +18,7 @@ import {guideTestRange,inferredDispatchSite,namedGuideConstant} from "./guide-te
 import {planGuideHeader} from "./format.ts";
 import {stripCommentsAndStrings} from "./languages/lexer-core.ts";
 import { gitPartialReason } from "./checkout-context.ts";
-import { queryCoverage, type QueryScope } from "./query-shared.ts";
+import { queryCoverage, type QueryCoverage, type QueryScope } from "./query-shared.ts";
 import type { GuideRecommendation, CodeSymbol, GraphIndex, FileNode } from "./types.ts";
 /**
  * @gentle-domain graph
@@ -29,8 +31,71 @@ export function graphGuide(
   const resolved = path.resolve(options.projectRoot ?? process.cwd());
   return guideFromScope(intent,options,resolved,syncGraphIndex(resolved,{scope:options.scope,guidePreview:!options.includeSnippets}));
 }
+function guideIdentifiers(intent:string){
+  // Bare prose is not a symbol reference. Accept code-like names, or
+  // ordinary identifiers explicitly marked with backticks or call syntax.
+  const identifiers=new Set<string>();
+  for(const m of intent.matchAll(/`(?:[$_\p{ID_Start}][$\p{ID_Continue}]*\.)*([$_\p{ID_Start}][$\p{ID_Continue}]*)`|([$_\p{ID_Start}][$\p{ID_Continue}]*)(\s*\()?/gu)){
+    if(m[1] || m[3] || /[a-z][A-Z]|[_$]|^[A-Z][A-Z0-9_]+$/.test(m[2]))identifiers.add(m[1] ?? m[2]);
+  }
+  return identifiers;
+}
+
+const routeExtensions=[".ts",".js",".mts",".cts",".mjs",".cjs",".cs"];
+const isRouteFile=(file:string)=>routeExtensions.includes(path.posix.extname(file).toLowerCase());
+type RouteGuideEvidence={score:number;site?:{line:number;literal:string}};
+function guideRouteSites(root:string,scope:QueryScope,query:HttpIntent,onlyTests:boolean,coverage:QueryCoverage){
+  const files=new Set<string>();
+  const eligible=(file:string)=>scope.paths.has(file) && isRouteFile(file) && guideTest(file)===onlyTests;
+  const term=httpRouteSearchTerms(query).reduce((best,part)=>part.length>=best.length?part:best,"");
+  if(scope.git && term){
+    try{
+      const rows=coverage.rows(gitTextSync(root,["grep","--untracked","-I","-z","-l","-F","-f","-","--",
+        ...routeExtensions.map(ext=>`:(glob,icase)**/*${ext}`),":(exclude,glob)**/.gentle-graph/**",
+        ":(exclude,glob)**/node_modules/**"],`${term}\n`,400,64*1024)?.split("\0")??null);
+      for(const file of rows??[]){
+        if(eligible(file))files.add(file);
+        if(files.size===48)break;
+      }
+    }catch(error){if(!(error instanceof GitScopeError))throw error;coverage.mark(gitPartialReason(error));}
+  }
+  if(!files.size)for(const file of scope.knownFiles){
+    if(eligible(file))files.add(file);
+    if(files.size===24)break;
+  }
+  const results=new Map<string,RouteGuideEvidence>();
+  for(const file of files)try{
+    const location=path.join(root,file);
+    const stat=fs.lstatSync(location);
+    if(!stat.isFile() || stat.size>256*1024)continue;
+    const sites=httpRouteSites(file,fs.readFileSync(location,"utf8"));
+    const score=scoreHttpRoutes(query,sites);
+    if(!score)continue;
+    if(score<0){results.set(file,{score});continue;}
+    const site=sites.find(site=>scoreHttpRoutes(query,[site])===score)!;
+    results.set(file,{score,site:{line:site.line,literal:site.method?`${site.method} ${site.pathname}`:site.pathname}});
+  }catch(error){if(!(error instanceof Error) || !("code" in error))throw error;}
+  return results;
+}
+
+// Even a file matching every alias gains less than one literal symbol match.
+const shadowBonus=(hits:number)=>Math.min(1.75,0.75*hits);
+function addShadowPriorities(index:GraphIndex,files:Iterable<string>,shadows:string[],priorities:Map<string,number>){
+  if(!shadows.length)return;
+  for(const file of files){
+    const node=index.files[file];
+    if(!node)continue;
+    const name=file.toLowerCase();
+    const symbols=node.symbols.map(symbol=>symbol.name.toLowerCase());
+    const exported=node.exports.map(name=>name.toLowerCase());
+    const bonus=shadowBonus(shadows.filter(token=>name.includes(token) || symbols.some(name=>name.includes(token)) ||
+      exported.some(name=>name.includes(token))).length);
+    if(bonus)priorities.set(file,(priorities.get(file)??0)+bonus);
+  }
+}
+
 const normalizedInventories=new WeakMap<string[],string[]>();
-function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>, onlyTests:boolean, priorities = new Map<string,number>()){
+function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>, onlyTests:boolean, priorities = new Map<string,number>(), shadows:string[]=[]){
     if (onlyTests && !words.length) words=["test"];
     const tokens = words.includes("configuration") ? [...words, "config"] : words;
     const ranked: { file: string; score: number }[] = [];
@@ -38,7 +103,7 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
     let names=normalizedInventories.get(files);
     // Every hit has the same score in this case. The general loop would
     // walk the rest of a large inventory even after its stable top 15 is full.
-    if(pathOnly && tokens.length===1){
+    if(pathOnly && tokens.length===1 && !shadows.length){
       for(let i=0;i<files.length && ranked.length<15;i++){
         if((names?.[i] ?? files[i].toLowerCase()).includes(tokens[0]) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
       }
@@ -49,7 +114,12 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
       const file=files[i],name=names[i];
       let score = (priorities.get(file) ?? 0) + Number(matches.has(file))*4 + Number(referenced.size > 0 && referenced.has(file)) + Number(dirty.size > 0 && dirty.has(file));
       for (const token of tokens) if (name.includes(token)) score += 4;
-      if (!score || (ranked.length === 15 && score <= ranked[14].score)) continue;
+      if(shadows.length){
+        let count=0;
+        for(const shadow of shadows)if(name.includes(shadow))count++;
+        score+=shadowBonus(count);
+      }
+      if (score <= 0 || (ranked.length === 15 && score <= ranked[14].score)) continue;
       if(guideTest(file)!==onlyTests)continue;
       const pos = ranked.findIndex(item => item.score < score);
       ranked.splice(pos < 0 ? ranked.length : pos, 0, { file, score });
@@ -72,8 +142,21 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   const coverage = queryCoverage(scope);
   let index = scope.index;
   let sqlGuide=false;
-  const words = tokenizeIntent(intent);
-  const literals = protocolLiterals(intent);
+  const http=intent.includes("/")?parseHttpIntent(intent):undefined;
+  // The controlled verb and path can themselves look like code identifiers.
+  // Guard the rest of the request, without changing non-HTTP handling.
+  const remainder=http?.method?intent.replace(new RegExp(`[\`'"(]?\\b${http.method}\\s+[\`'"(]?/\\S+`,"i")," "):intent;
+  let identifiers=guideIdentifiers(remainder);
+  let literals=protocolLiterals(remainder);
+  const routeIntent=http?.method && !identifiers.size && !literals.length?http:undefined;
+  if(!routeIntent && remainder!==intent){
+    identifiers=guideIdentifiers(intent);
+    literals=protocolLiterals(intent);
+  }
+  const open=!http && !literals.length && !identifiers.size && /\s/u.test(intent.trim());
+  const lexical=open?tokenizeIntent(intent,{secondary:true}):{primary:tokenizeIntent(intent),secondary:[]};
+  const {primary:words,secondary:shadows}=lexical;
+  const onlyTests=testsOnly(intent);
   const findSites = (terms:string[]) => {
     if(!terms.length)return [];
     let hits: string[] | null = null;
@@ -94,13 +177,22 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   const priorities = new Map<string,number>();
   for(const site of sites) if(site.weight>=3 && !priorities.has(site.file))
     priorities.set(site.file,site.weight*(words.length+1)*10);
+  const routeSites=routeIntent?guideRouteSites(resolved,scope,routeIntent,onlyTests,coverage):undefined;
+  // Positive pathname or verb+pathname evidence must survive the real Top 15.
+  // A full-method match also beats every neutral match regardless of lexical hits.
+  // A wrong verb breaks lexical ties without erasing other relevant evidence.
+  for(const [file,{score}] of routeSites??[]){
+    const adjustment=score>0?score*(words.length+1)*12:score;
+    priorities.set(file,(priorities.get(file)??0)+adjustment);
+  }
+  let shortlist:string[]|undefined;
   const allRules = loadArchGuide(resolved);
   const rules=options.scope?{...allRules,patterns:allRules.patterns.filter(p=>scope.paths.has(p.entry.split("#")[0])||p.files.some(f=>scope.paths.has(f)))}:allRules;
   if (scope.mode === "jit" || existingBackend()?.isSqlIndex(index)) {
     const referenced=new Set(rules.patterns.flatMap(p=>[p.entry.split("#")[0],...p.files]));
     const hits=searchIndexedFiles(resolved,intent);
     sqlGuide=hits!==undefined;
-    const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits),testsOnly(intent),priorities);
+    const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits),testsOnly(intent),priorities,shadows);
     const changed=new Set<string>();
     const batch={index:scope.index,paths:scope.paths,preview:true,deferSave:changed,prepared};
     const candidates=ranked.map(row=>row.file);
@@ -111,7 +203,9 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       for(const {file} of ranked)if(scope.index.files[file])files[file]=scope.index.files[file];
       index={...scope.index,files};
     }
-    const seeds=singlePass ? ranked : rankModules(index,words,3,testsOnly(intent),priorities);
+    shortlist=candidates;
+    addShadowPriorities(index,candidates,shadows,priorities);
+    const seeds=singlePass ? ranked : rankModules(index,words,3,onlyTests,priorities);
     if(!singlePass){
       const pending=seeds.filter(({file})=>{
         const node=index.files[file];
@@ -129,6 +223,11 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       const neighbor=resolveImport(seed.file,spec,scope.paths,resolved);
       if(neighbor && scope.index.files[neighbor])index.files[neighbor]=scope.index.files[neighbor];
     }
+  }else if(shadows.length)addShadowPriorities(index,Object.keys(index.files),shadows,priorities);
+  if(open && words.length){
+    const candidates=shortlist??rankModules(index,words,15,onlyTests,priorities).map(row=>row.file);
+    for(const [file,bonus] of guideCallCohesion(resolved,scope.paths,index,candidates,words))
+      priorities.set(file,(priorities.get(file)??0)+bonus);
   }
   const guide = recommendPath(resolved, index, intent, options.limit ?? 5, rules, priorities);
   const signals = new Set<string>(sqlGuide?sqliteBackend().sqlArchitectureSignals(resolved):[]);
@@ -191,12 +290,6 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       break;
     }
   }
-  // Bare prose is not a symbol reference. Accept code-like names, or
-  // ordinary identifiers explicitly marked with backticks or call syntax.
-  const identifiers = new Set<string>();
-  for(const m of intent.matchAll(/`(?:[$_\p{ID_Start}][$\p{ID_Continue}]*\.)*([$_\p{ID_Start}][$\p{ID_Continue}]*)`|([$_\p{ID_Start}][$\p{ID_Continue}]*)(\s*\()?/gu)){
-    if(m[1] || m[3] || /[a-z][A-Z]|[_$]|^[A-Z][A-Z0-9_]+$/.test(m[2]))identifiers.add(m[1] ?? m[2]);
-  }
   const short=(s:CodeSymbol)=>s.name.split(/::|\./).at(-1)!;
   const callersOf=(s:CodeSymbol)=>lookup.callersByName.get(s.name)??
     (lookup.symbolByName.get(short(s))?.length===1?lookup.callersByName.get(short(s)):[])??[];
@@ -210,9 +303,12 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const operations=node.symbols.filter(s=>s.exported && ["function","method","const"].includes(s.kind));
     const named=node.symbols.filter(s=>s.exported && (identifiers.has(s.name)||identifiers.has(short(s))));
     const constant=namedGuideConstant(resolved,module.file,identifiers);
-    const site=sites.find(s=>s.file===module.file && (!constant || s.line>=constant.start && s.line<=constant.end)) ??
+    const literal=sites.find(s=>s.file===module.file && (!constant || s.line>=constant.start && s.line<=constant.end));
+    const route=constant?undefined:routeSites?.get(module.file)?.site;
+    const site=literal ?? route ??
       (handlerIntent && operations.some(op=>/^(?:handle|dispatch)/i.test(short(op)))
         ? inferredDispatchSite(resolved,module.file,words) : undefined);
+    const httpSite=route!==undefined && site===route;
     const contained=site && containingSymbol(node.symbols,site.line);
     const dependency=entryImports.has(module.file) && operations.filter(s=>entryCalls.has(short(s)) && relevant(s)).length>=2;
     const score=(s:CodeSymbol)=> {
@@ -223,9 +319,13 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
         -(small && /^(?:is|has|can|should)[A-Z]/.test(short(s))?12:0);
     };
     let symbol:CodeSymbol|undefined;
-    if(!site || contained || named.length>1 || constant)
+    if(httpSite)symbol=contained;
+    else if(!site || contained || named.length>1 || constant)
       symbol=named[0] ?? contained ?? operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
-    return {module,symbol,named,constant,site,priority:constant || named.length?3:site?.weight===4?2:dependency?1:0};
+    let priority=Number(dependency);
+    if(httpSite || (site && "weight" in site && site.weight===4))priority=2;
+    if(constant || (!httpSite && named.length))priority=3;
+    return {module,symbol,named:httpSite?[]:named,constant,site,httpSite,priority};
   });
   // Only change the displayed lead on positive evidence. Module membership
   // and the dependency tie-break remain rankModules' responsibility.
@@ -244,9 +344,9 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     guide.recommendedModules.unshift(primary.module);
   }
   const testAnchors=new Map<string,{literals:string[]; constant:boolean}>();
-  for (const {module,symbol,named,constant,site} of ranked) {
+  for (const {module,symbol,named,constant,site,httpSite} of ranked) {
     const stem=path.posix.parse(module.file).name;
-    const callers=symbol && !constant ? callersOf(symbol) : [];
+    const callers=symbol && !constant && !httpSite ? callersOf(symbol) : [];
     module.associatedTest=callers.find(s=>isTestFile(s.file))?.file ?? testByStem.get(stem);
     if (constant) module.range=constant;
     else if (symbol) {
@@ -278,7 +378,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
         }
       } catch { /* A concurrent edit may remove the caller. */ }
     }
-    if(module.associatedTest && (symbol || constant)){
+    if(!httpSite && module.associatedTest && (symbol || constant)){
       let anchors:string[]=[];
       if(includedSite)anchors=literals.length?literals.filter(literal=>sites.some(s=>
         s.file===module.file && s.literal===literal && s.line>=range.start && s.line<=range.end)):[site.literal];

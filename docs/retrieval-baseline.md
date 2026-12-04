@@ -77,3 +77,9 @@ Unmodified `ece28e8` engine inputs, Windows x64 and Node v24.13.1. The fixture b
 | Persisted SQLite, RRF `k=60` probe | 81.58% | 50.00% | 63.16% | 6/6 |
 
 Stock FTS adds one correctly retrieved file without changing overall hits. RRF raises Hit@1 on this corpus but loses Hit@3 (Spanish 42.11% → 36.84%; Express 80% → 70%) without adding Recall@15. **RRF is not a product change.** The no-FTS counterfactual still executes the SQL search and suppresses only its ranking contribution; do not read its timings as the savings of removing SQLite work.
+
+## Phase 2 ranking evidence
+
+- HTTP intents use an explicit verb and a complete literal route to rank supported Express declarations and C# attributes before the shortlist. Route evidence names the source line, not an inferred client-to-handler binding. Dynamic paths and unresolved mount prefixes are not evidence.
+- Open intents can promote a call chain within the first 15 candidates. Imports can corroborate a statically identifiable invocation but do not count as calls; an ambiguous call contributes nothing.
+- Technical Spanish prose can add bounded English shadow tokens, below a literal match. Exact identifiers keep the original ranking lane; the SQLite query still uses the original intent.
