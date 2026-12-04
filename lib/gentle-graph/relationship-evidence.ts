@@ -70,13 +70,13 @@ export function callRelationships(index: GraphIndex, files: Set<string>, roots: 
         let follow = !target.file.endsWith(".cs");
         if (target.file.endsWith(".cs")) {
           const sites = caller.sites?.filter(s => s.role === "Call" && names.includes(s.target)) ?? [];
-          const literal = sites.find(s => s.qualified && csharpIdentity(index, target, peers, s.qualified, csharpSources));
+          const literal = sites.find(s => s.qualified?.startsWith("global::") && csharpIdentity(index, target, peers, s.qualified, csharpSources));
           if (literal) {
             edge = { ...link, evidence: "resolved", line: literal.line, targetFile: target.file };
             follow = true;
           } else {
             const localPeers = peers.filter(sameLanguage);
-            const possible = sites.filter(s => csharpInference(index, caller, target, localPeers, s.text));
+            const possible = sites.filter(s => csharpInference(index, caller, target, localPeers, s.text, s.qualified));
             if (!possible.length) continue;
             // Fully qualified inferred calls can connect a chain without publishing a site.
             follow = possible.some(s => s.text?.startsWith("global::"));
@@ -136,18 +136,18 @@ function csharpIdentity(index: GraphIndex, target: CodeSymbol, peers: CodeSymbol
   return [...clean.matchAll(new RegExp(`\\b${leaf}\\s*(?:<[^<>]*>)?\\s*\\(`, "g"))].length === 1;
 }
 
-function csharpInference(index: GraphIndex, caller: CodeSymbol, target: CodeSymbol, peers: CodeSymbol[], receiver?: string) {
+function csharpInference(index: GraphIndex, caller: CodeSymbol, target: CodeSymbol, peers: CodeSymbol[], receiver?: string, hint?: string) {
   if (receiver?.startsWith("global::")) {
     const identity = receiver + target.name.split(".").at(-1);
     return identity === csharpName(index,target) && peers.filter(s => csharpName(index,s) === identity).length === 1;
   }
   const owner = target.name.split(".")[0];
-  if (!receiver || receiver === "this.") {
+  if (!receiver || receiver === "this." || receiver === "this?.") {
     return caller.file === target.file && caller.name.startsWith(`${owner}.`)
       && peers.filter(s => s.file === target.file && s.name === target.name).length === 1;
   }
-  // Respect a known conflicting receiver. The adapter's simple type hints
-  // can rule out a candidate here, but do not qualify for resolved evidence.
-  return caller.qualifiedCalls?.includes(target.name)
-    && (!/^[A-Z]/.test(receiver) || receiver === `${owner}.`) && peers.length === 1;
+  // A callsite hint can rule out a candidate, but cannot resolve it. If the
+  // receiver is a class spelling, keep requiring the exact owner spelling.
+  if (peers.length !== 1 || (hint && hint !== target.name) || /^base\??\.$/.test(receiver)) return false;
+  return /^[A-Z]/.test(receiver) ? receiver === `${owner}.` : /^[a-z_]\w*\??\.$/.test(receiver);
 }

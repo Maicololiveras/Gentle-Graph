@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { graphImpact, graphInspect } from "../../lib/gentle-graph/index.ts";
 import { clearMemoryCache } from "../../lib/gentle-graph/store.ts";
 
@@ -55,6 +55,78 @@ for (const braced of [false, true]) it(braced ? "retains a braced bridge and its
   assert.equal(expired.partial, true);
   assert.deepEqual(expired.relationships?.paths, []);
   assert.deepEqual(expired.trace?.partialReasons, ["deadline"]);
+});
+
+const inferredApply = (caller: string) => ({ caller, file: "Entry.cs", callee: "Operation.Apply", evidence: "inferred" });
+
+function applyRelationships(t: TestContext, entry: string, staticTarget = false) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gg-trust-receivers-"));
+  t.after(() => { clearMemoryCache(root); fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); });
+  const modifier = staticTarget ? "static " : "";
+  fs.writeFileSync(path.join(root, "Operation.cs"), `namespace Work;\npublic ${modifier}class Operation {\n  public ${modifier}int Apply() => 2;\n}\n`);
+  fs.writeFileSync(path.join(root, "Entry.cs"), `namespace Work;\n${entry}`);
+  const target = "Operation.cs#Operation.Apply", opts = { projectRoot: root };
+  return [graphInspect(target, opts)[0].relationships?.paths, graphImpact(target, opts).relationships?.paths];
+}
+
+it("scopes dynamic receivers to their declaring method or type", t => {
+  const paths = applyRelationships(t, `public class Entry {
+  public void LateBound(dynamic Operation) {
+    Operation.Apply();
+  }
+  public void StaticCall() {
+    Operation.Apply();
+  }
+  public void Local() {
+    dynamic operation = null;
+    operation.Apply();
+  }
+  public void ExactCall() {
+    global::Work.Operation.Apply();
+  }
+}
+public class Factory {
+  private dynamic Operation;
+  public void LateBound() {
+    Operation.Apply();
+  }
+}
+`, true);
+  for (const result of paths) assert.deepEqual(result?.slice().sort((a, b) => a[0].caller.localeCompare(b[0].caller)), [
+    [{ ...inferredApply("Entry.ExactCall"), evidence: "resolved", line: 14, targetFile: "Operation.cs" }],
+    [inferredApply("Entry.StaticCall")],
+  ]);
+});
+
+it("infers an untyped deconstructed receiver but rejects a conflicting hint", t => {
+  const paths = applyRelationships(t, `public class Entry {
+  public void Deconstructed() {
+    var (operation, value) = (new Operation(), 2);
+    operation.Apply();
+  }
+  public void Conflicting(Other operation) {
+    var typed = new Operation();
+    var ignored = typed.Apply();
+    operation.Apply();
+  }
+}
+`);
+  for (const result of paths) assert.deepEqual(result, [[inferredApply("Entry.Deconstructed")]]);
+});
+
+it("does not infer calls through subsequent dynamic declarators", t => {
+  const paths = applyRelationships(t, `public class Entry {
+  private dynamic field = null, fieldReceiver = null;
+  public void Field() {
+    fieldReceiver.Apply();
+  }
+  public void Local() {
+    dynamic first = System.Tuple.Create(1, 2), operation = null;
+    operation.Apply();
+  }
+}
+`);
+  assert.deepEqual(paths, [[], []]);
 });
 
 it("keeps legacy JS caller coordinates without publishing declaration lines as callsites", t => {

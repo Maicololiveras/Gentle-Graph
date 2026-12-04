@@ -17,12 +17,52 @@ function lineLocator(text: string) {
   };
 }
 
+// Collect declarators in one declaration, not commas inside its initializer.
+function addDynamicDeclarators(names: Set<string>, source: string, afterName: number, name: string) {
+  names.add(name);
+  if (source[afterName] !== "=" && source[afterName] !== ",") return;
+  let nested = 0;
+  for (let i = afterName; i < source.length; i++) {
+    const ch = source[i];
+    const closes = ")]}".includes(ch);
+    if (!nested && (closes || ch === ";")) return;
+    if (!nested && ch === ",") {
+      const next = /^\s*(\w+)\s*(?=[=,;])/.exec(source.slice(i + 1));
+      if (!next) return;
+      names.add(next[1]);
+      i += next[0].length;
+    }
+    nested += Number("([{".includes(ch)) - Number(closes);
+  }
+}
+
+function dynamicFields(lines: string[], start: number, end: number, column: number): Set<string> {
+  const names = new Set<string>();
+  let braces = 0, parens = 0;
+  // Masked source preserves structure while keeping comments and strings out.
+  // Only direct members count, not parameters or nested types and bodies.
+  const tokens = /\bdynamic\??\s+(\w+)\s*(?=[=;,{])|[{}()]/g;
+  const source = lines.slice(start, end + 1).join("\n").slice(column);
+  for (const match of source.matchAll(tokens)) {
+    const [token, name] = match;
+    if (token === "}" && --braces === 0) break;
+    if (token === "{") braces++;
+    if (token === "(") parens++;
+    if (token === ")") parens--;
+    if (name && braces === 1 && parens === 0) addDynamicDeclarators(names, source, match.index! + token.length, name);
+  }
+  return names;
+}
+
 export const csharp: LanguageAdapter = {
   id: "csharp", extensions: [".cs"],
   isTestFile: f => /Tests?\.cs$|(?:^|\/)[^/]*\.Tests\//i.test(f),
   parse(_root, file, content) {
     const { clean, lines, result, add } = sourceFile(file, content, "csharp");
     let owner = "", endOwner = -1, endMember = -1;
+    const canHaveDynamic = content.includes("dynamic");
+    let ownerDynamic: Set<string> | undefined;
+    const fieldsByMethodLine = new Map<number, Set<string>>();
     let attributes = "";
     clean.forEach((line, i) => {
       const using = line.match(/^\s*(?:global\s+)?using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;/);
@@ -37,6 +77,7 @@ export const csharp: LanguageAdapter = {
       if (type) {
         owner = type[1];
         endOwner = findBraceBlockEnd(clean, i, clean.length);
+        ownerDynamic = canHaveDynamic ? dynamicFields(clean, i, endOwner, type.index!) : undefined;
         endMember = -1;
         attributes = "";
         const tail = line.slice(type.index! + type[0].length);
@@ -62,6 +103,7 @@ export const csharp: LanguageAdapter = {
         const [, name, parameters] = method;
         endMember = findBraceBlockEnd(clean, i);
         const sym = add(owner + "." + name, "method", i, endMember, hasAccess(line));
+        if (ownerDynamic?.size) fieldsByMethodLine.set(sym.line, ownerDynamic);
         if (name === owner) {
           for (const p of parameters.split(",")) {
             const dep = p.trim().match(/(?:^|\.)([A-Z]\w*)(?:<[^>]+>)?\s+\w+/);
@@ -101,26 +143,43 @@ export const csharp: LanguageAdapter = {
     // single-line statement bodies (not directives, raw/interpolated strings,
     // declarations, method groups, bindings, or constructor dependency hints).
     const lexicalSites = !/^\s*#/m.test(code) && !/"""|\$@?"|@\$"/.test(content);
-    const dynamicReceivers = new Set(Array.from(code.matchAll(/\bdynamic\s+(\w+)/g), m => m[1]));
     const statement = /^\s*(?:return\s+)?(?:await\s+)?(?:(global::(?:\w+\.)+|\w+(?:\?\.|\.))\s*)?(\w+)\s*\(([^;]*)\)\s*;\s*$/;
     for (const method of result.symbols.filter(s => s.kind === "method")) {
-      if (lexicalSites) {
-        const start = method.line - 1;
-        let depth = 0, executableDepth = 1;
-        let pendingIf = false;
-        for (let n = start; n < method.endLine; n++) {
-          const line = clean[n];
+      const start = method.line - 1;
+      let dynamicReceivers: Set<string> | undefined;
+      if (lexicalSites && canHaveDynamic) {
+        dynamicReceivers = new Set(fieldsByMethodLine.get(method.line));
+        const source = clean.slice(start, method.endLine).join("\n");
+        for (const match of source.matchAll(/\bdynamic\??\s+(\w+)\s*(?=[,)=;]|\bin\b)/g)) {
+          addDynamicDeclarators(dynamicReceivers, source, match.index! + match[0].length, match[1]);
+        }
+      }
+      let depth = 0, executableDepth = 1;
+      let pendingIf = false;
+      const owner = method.name.split(".")[0];
+      const types = new Map<string, string>();
+      const names = new Set(method.calls);
+      const verified = new Set<string>();
+      for (let n = start; n < method.endLine; n++) {
+        const line = clean[n];
+        for (const m of line.matchAll(/\b([A-Z]\w*)(?:<[^<>;]+>)?\s+(\w+)\s*(?=[,)=;])/g)) types.set(m[2], m[1]);
+        for (const m of line.matchAll(/\bvar\s+(\w+)\s*=\s*new\s+([A-Z]\w*)/g)) types.set(m[1], m[2]);
+        if (lexicalSites) {
           // Recognize braced if bodies, but not nested local functions or lambdas.
           const call = depth === executableDepth ? line.match(statement) : null;
           const receiver = call?.[1];
           const global = receiver?.startsWith("global::");
-          if (call && (depth === 1 || global) && method.calls.includes(call[2])
-            && (!receiver || global || !dynamicReceivers.has(receiver.replace(/\??\.$/, "")))) {
-            const noArguments = !lines[n].slice(line.indexOf("(") + 1, line.lastIndexOf(")")).trim();
-            const identity = depth === 1 && global && noArguments ? `${receiver}${call[2]}` : undefined;
-            method.sites ??= [];
-            method.sites.push({ role: "Call", target: call[2], line: n + 1,
-              ...(identity ? { qualified: identity } : {}), ...(receiver ? { text: receiver } : {}) });
+          const name = receiver?.replace(/\??\.$/, "");
+          if (call && (depth === 1 || global) && names.has(call[2]) && (!name || global || !dynamicReceivers?.has(name))) {
+            let qualified: string | undefined;
+            if (global && depth === 1 && !lines[n].slice(line.indexOf("(") + 1, line.lastIndexOf(")")).trim()) {
+              qualified = `${receiver}${call[2]}`;
+            } else if (name && types.has(name)) {
+              // Per-site hint: another receiver's call must not qualify this one.
+              qualified = `${types.get(name)}.${call[2]}`;
+            }
+            (method.sites ??= []).push({ role: "Call", target: call[2], line: n + 1,
+              ...(qualified ? { qualified } : {}), ...(receiver ? { text: receiver } : {}) });
           }
           if (depth === executableDepth && (/^\s*if\s*\(.*\)\s*\{\s*$/.test(line)
             || (pendingIf && /^\s*\{\s*$/.test(line)))) executableDepth++;
@@ -128,15 +187,6 @@ export const csharp: LanguageAdapter = {
           for (const ch of line) depth = Math.max(0, depth + Number(ch === "{") - Number(ch === "}"));
           executableDepth = Math.max(1, Math.min(executableDepth, depth));
         }
-      }
-      const owner = method.name.split(".")[0];
-      const types = new Map<string, string>();
-      const names = new Set(method.calls);
-      const verified = new Set<string>();
-      for (let n = method.line - 1; n < method.endLine; n++) {
-        const line = clean[n];
-        for (const m of line.matchAll(/\b([A-Z]\w*)(?:<[^<>;]+>)?\s+(\w+)\s*(?=[,)=;])/g)) types.set(m[2], m[1]);
-        for (const m of line.matchAll(/\bvar\s+(\w+)\s*=\s*new\s+([A-Z]\w*)/g)) types.set(m[1], m[2]);
         for (const m of line.matchAll(/\b(\w+)\s*(?:<[^<>;]+>)?\s*\(/g)) {
           if (!names.has(m[1])) continue;
           const before = line.slice(0, m.index).trimEnd();
