@@ -25,6 +25,33 @@ These steps describe native integration with `Gentleman-Programming/gentle-shell
 
 4. Run `pnpm typecheck`, `pnpm run check:runtime-modules` and `pnpm test` from the host checkout. Start a fresh Gentle Shell session in the project worktree.
 
+## Resume a shared-overlay installation on Windows
+
+Use a Gentle Graph checkout that contains the canonical-name installer fix. The installer at `b8cdb78` copies the whole project overlay, including short aliases. A docs-only change does not fix that installer. To check your copy without changing any live settings, run this from the **Gentle Graph checkout**, not the project you want to analyze:
+
+```powershell
+$probe = Join-Path ([IO.Path]::GetTempPath()) (New-Guid).Guid
+node scripts/setup-subagents.mjs --config-home $probe
+if ($LASTEXITCODE -ne 0) { throw 'Probe installation failed' }
+$relative = 'agent-overlays.d/gentle-graph.json'
+$names = (Get-Content (Join-Path $probe $relative) -Raw | ConvertFrom-Json).PSObject.Properties.Name
+$expected = 'gentle-ai-explore', 'gentle-ai-worker', 'gentle-ai-verify'
+if (Compare-Object $expected $names) { throw "Stop: unexpected installer keys: $names" }
+```
+
+If the probe reports extra names such as `explore`, stop before using `--force`: get the corrected installer first. Once the probe passes, select the **active Shell profile**. For the preview installation below, run these commands in the same PowerShell session. If an existing overlay is customized, review it first: `--force` replaces that file.
+
+```powershell
+$config = Join-Path $HOME '.gentle-shell-preview/config/gentle-ai'
+node scripts/setup-subagents.mjs --config-home $config --force
+if ($LASTEXITCODE -ne 0) { throw 'Profile installation failed' }
+$file = Join-Path $config $relative
+Get-Item -LiteralPath $file | Select-Object -ExpandProperty FullName
+if ((Get-FileHash $file).Hash -ne (Get-FileHash (Join-Path $probe $relative)).Hash) { throw 'Installed overlay differs from probe' }
+```
+
+Do not edit `tools.json` or `AGENTS.md` for this shared installation. Start a **new Gentle Shell session in the target project**. Ask Explore to call `graph_guide` on a familiar feature without providing the owner path, open the first suggested range, and report the checkout, caller and test. Verify the child actually called the tool. A successful call does not by itself prove the drop-in supplied it. If `overlay names unknown agent` persists, check the named key and the other project/profile overlays before changing the installer again.
+
 ## Verify the installation
 
 In Gentle Graph's own checkout, ask an agent: “Use graph_inspect to locate syncGraphIndex and report its source path.” In another repository, substitute a symbol you know exists. Check the returned file and line range. With codemode available, `graph_guide` remains directly declared. The other graph tools can be invoked through codemode, for example as `tools.graph_inspect`. Hosts without that loadout feature can expose them directly.
