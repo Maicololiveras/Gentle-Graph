@@ -156,6 +156,7 @@ export function captureShortlist() {
 const hitLandmark = "    const hits=searchIndexedFiles(resolved,intent);";
 const sqlGuideLandmark = "    sqlGuide=hits!==undefined;";
 const rankLandmark = "    const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits),testsOnly(intent),priorities);";
+const rankWithShadowsLandmark = rankLandmark.replace("priorities);", "priorities,shadows);");
 
 function replaceLandmark(source, original, replacement, name) {
   const index = source.indexOf(original);
@@ -204,9 +205,12 @@ function installProbe(guideUrl, mode, probe) {
         source = replaceLandmark(source, sqlGuideLandmark,
           [sqlGuideLandmark, "    hits=[];"].join(eol), "SQLite guide gate");
       } else if (mode === "sqlite-rrf") {
-        source = replaceLandmark(source, rankLandmark, [
+        const landmarks = [rankLandmark, rankWithShadowsLandmark].filter(line => source.includes(line));
+        assert.equal(landmarks.length, 1, "Expected one known rankGuidePaths signature");
+        const [ranking] = landmarks;
+        source = replaceLandmark(source, ranking, [
           "    const onlyTests=testsOnly(intent);",
-          "    const lexical=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(),onlyTests,priorities);",
+          ranking.replace("const ranked=", "const lexical=").replace("new Set(hits)", "new Set()").replace("testsOnly(intent)", "onlyTests"),
           `    const ranked=${access}.fuse(lexical,hits, file=>scope.paths.has(file) && guideTest(file)===onlyTests);`,
         ].join(eol), "rankGuidePaths");
       }

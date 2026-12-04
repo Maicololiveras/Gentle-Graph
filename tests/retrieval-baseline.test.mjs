@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,6 +14,52 @@ const runCli = (...args) => {
   assert.ifError(error);
   return { status, stdout: stdout.replaceAll("\r\n", "\n"), stderr: stderr.replaceAll("\r\n", "\n") };
 };
+
+const cleanScratch = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
+
+function scratchEngine(t) {
+  const temp = fs.realpathSync(os.tmpdir());
+  const scratch = fs.mkdtempSync(path.join(temp, "retrieval-cli-engine-"));
+  t.after(() => fs.rmSync(scratch, cleanScratch));
+  const root = path.join(scratch, "engine");
+  fs.mkdirSync(root);
+  // Copy the running worktree, including new engine modules, without its Git history or dependencies.
+  for (const input of ["lib", "package.json"]) {
+    fs.cpSync(fileURLToPath(new URL(`../${input}`, import.meta.url)), path.join(root, input), { recursive: true });
+  }
+  const config = path.join(scratch, "empty.gitconfig");
+  fs.writeFileSync(config, "", { flag: "wx" });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: config, GIT_CONFIG_GLOBAL: config,
+    GIT_ATTR_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: temp,
+    GIT_AUTHOR_NAME: "Retrieval Smoke Test", GIT_COMMITTER_NAME: "Retrieval Smoke Test",
+    GIT_AUTHOR_EMAIL: "retrieval-smoke@example.invalid", GIT_COMMITTER_EMAIL: "retrieval-smoke@example.invalid",
+  });
+  const git = (...args) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+  git("init", "-q", "--template=", "--object-format=sha1", "--initial-branch=retrieval-smoke");
+  git("-c", "core.autocrlf=false", "add", "--", "lib/", "package.json");
+  git("-c", "gc.auto=0", "commit", "--no-gpg-sign", "-qm", "Smoke engine from worktree bytes");
+  const [engineCommit, engineTree, engineLibTree, enginePackageBlob] =
+    git("rev-parse", "HEAD", "HEAD^{tree}", "HEAD:lib", "HEAD:package.json").split(/\r?\n/);
+  return { root, engineCommit, engineTree, engineLibTree, enginePackageBlob };
+}
+
+// Public named references apply only when both input objects match exactly.
+const namedReferences = new Map([
+  ["f5c0959b7a067195ab5c2cc9eee50dc20bb30b3f:91cabbd6b406f3e15c1a06ea094fda231167975e", "62505ac066f1f90266c89401dee094a1d5738012"],
+  ["f8fe57f30b249bb85b7e4ebe6e0b29b74ee4c017:91cabbd6b406f3e15c1a06ea094fda231167975e", "ece28e8b54737b2b21843b1be42e921473bf8334"],
+]);
+
+function assertEngineIdentity(report, engine) {
+  const { engineCommit, engineTree, engineLibTree, enginePackageBlob } = engine;
+  assert.equal(report.engineSelection, "explicit-head");
+  assert.equal(report.engineCommit, engineCommit);
+  assert.equal(report.engineTree, engineTree);
+  assert.equal(report.engineLibTree, engineLibTree);
+  assert.equal(report.enginePackageBlob, enginePackageBlob);
+  assert.equal(report.engineReferenceCommit, namedReferences.get(`${engineLibTree}:${enginePackageBlob}`) ?? engineCommit);
+}
 
 const help = "Usage: node scripts/bench-retrieval.mjs [--engine-root <worktree>] [--engine-commit <full-oid>] " +
   "[--mode <json-cold|sqlite-current|sqlite-no-fts|sqlite-rrf|phase2>] <retrieval-cases.json>\n\n" +
@@ -45,20 +91,21 @@ const corpus = {
 };
 
 test("CLI measures one cold case with isolated Git config and probe parity", t => {
+  const engine = scratchEngine(t);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "retrieval-cli-smoke-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => fs.rmSync(root, cleanScratch));
   const input = path.join(root, "corpus.json");
   const json = JSON.stringify({ ...corpus, cases: [{ ...row, query: "receipt" }] }, null, 2);
   fs.writeFileSync(input, json.replaceAll("\n", "\r\n"));
-  const result = runCli(input);
+  const result = runCli("--engine-root", engine.root, "--engine-commit", engine.engineCommit, input);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   const report = JSON.parse(result.stdout);
+  assertEngineIdentity(report, engine);
   assert.equal(report.caseCount, 1);
   assert.equal(report.mode, "cold-unscoped-jit-json");
   assert.equal(report.corpusSha256, createHash("sha256").update(json).digest("hex"));
   assert.match(report.fixtureCommit, /^[0-9a-f]{40}$/);
-  assert.match(report.engineReferenceCommit, /^[0-9a-f]{40}$/);
   assert.ok(report.cases[0].candidateOrder.includes("src/receipt.ts"));
   assert.deepEqual(report.cases[0].metrics, scoreCase(row.relevantFiles,
     report.cases[0].candidateOrder, report.cases[0].finalOrder));
@@ -66,8 +113,9 @@ test("CLI measures one cold case with isolated Git config and probe parity", t =
 
 
 test("CLI measures the three warm treatments on one verified snapshot and retains the cold control", t => {
+  const engine = scratchEngine(t);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "retrieval-cli-phase2-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => fs.rmSync(root, cleanScratch));
   const input = path.join(root, "corpus.json");
   const json = JSON.stringify({
     ...corpus, files: { ...corpus.files,
@@ -76,12 +124,13 @@ test("CLI measures the three warm treatments on one verified snapshot and retain
     }, cases: [{ ...row, query: "receipt" }],
   });
   fs.writeFileSync(input, json);
-  const result = runCli("--mode", "phase2", input);
+  const result = runCli("--engine-root", engine.root, "--engine-commit", engine.engineCommit, "--mode", "phase2", input);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   assert.equal(fs.readFileSync(input, "utf8"), json);
   assert.deepEqual(fs.readdirSync(root), ["corpus.json"]);
   const report = JSON.parse(result.stdout);
+  assertEngineIdentity(report, engine);
   assert.equal(report.mode, "phase2");
   assert.equal(report.corpusSha256, createHash("sha256").update(json).digest("hex"));
   assert.equal(report.inventory.fileCount, 523);
@@ -115,9 +164,10 @@ test("CLI measures the three warm treatments on one verified snapshot and retain
   assert.deepEqual(rrf.cases[0].eligibleBm25Order, rrf.cases[0].bm25Order.filter(file => file !== "src/fixture.test.ts"));
   assert.deepEqual(rrf.cases[0].candidateOrder, ["src/receipt.ts", "src/record.ts"]);
 
-  const mismatch = runCli("--engine-commit", "0".repeat(report.engineCommit.length), input);
+  const wrongCommit = "0".repeat(engine.engineCommit.length);
+  const mismatch = runCli("--engine-root", engine.root, "--engine-commit", wrongCommit, input);
   assert.deepEqual(mismatch, { status: 1, stdout: "",
-    stderr: `Engine HEAD does not match --engine-commit: expected ${"0".repeat(report.engineCommit.length)}, got ${report.engineCommit}\n` });
+    stderr: `Engine HEAD does not match --engine-commit: expected ${wrongCommit}, got ${engine.engineCommit}\n` });
 });
 
 test("recall divides distinct gold found by all gold; hits use final positions 1 and 3", () => {
