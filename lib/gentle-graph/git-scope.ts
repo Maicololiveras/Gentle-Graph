@@ -2,7 +2,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import {rootLayout,onlyTrackedEntries,trackedGuideChanges,verifiedCleanIndex,verifiedRacyFolders,type GitLayout} from "./clean-index.ts";
+import {rootLayout,onlyTrackedEntries,prepareTrackedGuideChanges,verifiedCleanIndex,verifiedRacyFolders,type GitLayout} from "./clean-index.ts";
 import {projectionArgs,projectionPattern} from "./git-projection.ts";
 import { promisify } from "node:util";
 import {readTrackedIndexPaths} from "./git-index-paths.ts";
@@ -381,24 +381,32 @@ async function metadata(files:string[]):Promise<string>{
 }
 
 export type ScopeProfile = (phase:string,startedAt:number,detail?:string)=>void;
+type GuideScopeProof = {head:NonNullable<ReturnType<typeof nativeHead>>; indexIsCurrent:()=>boolean};
 
-async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],untracked:string[],staged:string[],changedOnDisk:string[],checkoutDirty:CheckoutDirty,profile?:ScopeProfile):Promise<[GitSnapshot,Inventory]|undefined>{
+async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],untracked:string[],staged:string[],changedOnDisk:string[],checkoutDirty:CheckoutDirty,profile?:ScopeProfile,proof?:GuideScopeProof):Promise<[GitSnapshot,Inventory]|undefined>{
   const started=profile?performance.now():0;
   const markers=controlFiles(root,layout);
-  const head=nativeHead(layout,true);
-  if(head){
-    const checkout=checkoutFromStatus(head.head,head.branch??"(detached)",checkoutDirty);
-    const changed=[...new Set([...untracked,...staged,...changedOnDisk])].filter(f=>!f.startsWith(".gentle-graph/") || f===".gentle-graph/guide.json");
-    markers.push(...changed.map(f=>path.join(root,f)));
-    const stamp=await metadata(markers);
-    const key=createHash("sha256").update(head.head).update(JSON.stringify(changed)).update(stamp).digest("hex");
-    const inventory={files:[...files,...untracked],untracked};
-    const state:GitSnapshot={root,key,checkout,dirty:changed.filter(isIndexableFile),inventory,greps:new SessionCache(),results:new SessionCache(),checkedAt:Date.now(),markers,stamp};
-    layouts.set(root,layout);
-    profile?.("snapshot",started);
-    return [state,inventory];
+  const head=proof?.head??nativeHead(layout,true);
+  if(!head){profile?.("snapshot",started,"unresolved-head");return;}
+  const changed=[...new Set([...untracked,...staged,...changedOnDisk])].filter(f=>!f.startsWith(".gentle-graph/") || f===".gentle-graph/guide.json");
+  markers.push(...changed.map(f=>path.join(root,f)));
+  const stamp=await metadata(markers);
+  if(proof){
+    // Fence the observations after stamping, so a newer marker cannot make
+    // an older file inventory look current to the cache.
+    const observed=nativeHead(layout,true);
+    if(observed?.head!==head.head || observed.branch!==head.branch){
+      profile?.("snapshot",started,observed?"changed-head":"unresolved-head");return;
+    }
+    if(!proof.indexIsCurrent()){profile?.("snapshot",started,"changed-index");return;}
   }
-  profile?.("snapshot",started,"unresolved-head");
+  const checkout=checkoutFromStatus(head.head,head.branch??"(detached)",checkoutDirty);
+  const key=createHash("sha256").update(head.head).update(JSON.stringify(changed)).update(stamp).digest("hex");
+  const inventory={files:[...files,...untracked],untracked};
+  const state:GitSnapshot={root,key,checkout,dirty:changed.filter(isIndexableFile),inventory,greps:new SessionCache(),results:new SessionCache(),checkedAt:Date.now(),markers,stamp};
+  layouts.set(root,layout);
+  profile?.("snapshot",started);
+  return [state,inventory];
 }
 
 export function coldTrackedPaths(root:string,layout=rootLayout(root)){
@@ -407,34 +415,46 @@ export function coldTrackedPaths(root:string,layout=rootLayout(root)){
   return readTrackedIndexPaths(root,layout);
 }
 
-async function prepareWindowsGuideScope(root:string,layout:GitLayout,tracked:string[],profile?:ScopeProfile):Promise<[GitSnapshot|null,Inventory|null]>{
+async function prepareWindowsGuideScope(root:string,layout:GitLayout,index:NonNullable<ReturnType<typeof prepareTrackedGuideChanges>>,profile?:ScopeProfile):Promise<[GitSnapshot|null,Inventory|null]>{
   const planStart=profile?performance.now():0;
-  async function fromGit():Promise<[GitSnapshot|null,Inventory|null]>{
+  const {files,scanChanges}=index;
+  async function fromGit(recheck=false):Promise<[GitSnapshot|null,Inventory|null]>{
     profile?.("plan",planStart,"guide-generic-fallback");
-    const snapshot=await gitSnapshot(root,undefined,profile);
+    // After a race, neither cached checkout evidence nor decoded paths are authoritative.
+    const snapshot=recheck?await refreshGitSnapshot(path.resolve(root),profile):await gitSnapshot(root,undefined,profile);
     if(!snapshot)return [null,await gitSessionInventory(root,null)];
     const untracked=snapshot.untracked??[];
-    const inventory={files:[...tracked,...untracked],untracked};
+    const inventoryFiles=recheck || !index.isCurrent() ? (await gitSessionInventory(root,null))?.files : [...files,...untracked];
+    if(!inventoryFiles)return [snapshot,null];
+    const inventory={files:inventoryFiles,untracked};
     snapshot.inventory=inventory;
     return [snapshot,inventory];
   }
   // When HEAD needs Git (for example a packed branch ref), porcelain v2
   // supplies both branch identity and changed paths. Do not start a different plan.
-  if(!nativeHead(layout,true))return fromGit();
-  // The fast proof does not interpret ignores. An unfamiliar entry, even
-  // node_modules, delegates to Git; do not spawn a staged diff before it.
-  const clean=tracked.length<=5000 && await onlyTrackedEntries(root,tracked);
-  profile?.("inventory-proof",planStart,clean?"tracked-only":"use-git");
-  const metadataStart=profile?performance.now():0;
-  const worktree=clean?await trackedGuideChanges(root,layout,isIndexableFile):undefined;
-  if(clean)profile?.("tracked-metadata",metadataStart,worktree?"valid":"unavailable");
-  if(worktree){
+  const head=nativeHead(layout,true);
+  if(!head)return fromGit();
+  const proof={head,indexIsCurrent:index.isCurrent};
+  // Use the same decoded paths for both proofs. An unfamiliar entry, even
+  // node_modules, delegates to Git before any staged diff is started.
+  const trackedOnly=!!scanChanges && await onlyTrackedEntries(root,files);
+  profile?.("inventory-proof",planStart,trackedOnly?"tracked-only":"use-git");
+  if(trackedOnly && scanChanges){
     profile?.("plan",planStart,"guide-metadata");
-    const staged=await requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."]);
+    const metadataStart=profile?performance.now():0;
+    // Neither read depends on the other's result. Only combine their evidence
+    // if both still describe the index generation used for the directory proof.
+    const [changed,staged]=await Promise.all([
+      scanChanges(isIndexableFile).then(changed=>{
+        profile?.("tracked-metadata",metadataStart,"scanned");
+        return changed;
+      }),
+      requireGitPaths(root,["diff","--cached","--name-only","--no-renames","-z","--","."])
+    ]);
     if(staged){
       // Metadata candidates can also be inconclusive; a staged diff is proof.
-      const dirty=staged.length ? "dirty" : worktree.changed.length ? "unknown" : "clean";
-      const prepared=await snapshotFromChanges(root,layout,worktree.files,[],staged,worktree.changed,dirty,profile);
+      const dirty=staged.length ? "dirty" : changed.length ? "unknown" : "clean";
+      const prepared=await snapshotFromChanges(root,layout,files,[],staged,changed,dirty,profile,proof);
       if(prepared)return prepared;
     }
   }else{
@@ -443,12 +463,11 @@ async function prepareWindowsGuideScope(root:string,layout:GitLayout,tracked:str
     if(rows){
       const untracked:string[]=[], modified:string[]=[];
       for(const row of rows)(row.startsWith("?? ")?untracked:modified).push(row.slice(3));
-      const prepared=await snapshotFromChanges(root,layout,tracked,untracked,[],modified,rows.length ? "dirty" : "clean",profile);
+      const prepared=await snapshotFromChanges(root,layout,files,untracked,[],modified,rows.length ? "dirty" : "clean",profile,proof);
       if(prepared)return prepared;
     }
   }
-  // HEAD may have changed while a selected plan was in flight.
-  return fromGit();
+  return fromGit(true);
 }
 
 export async function prepareColdScope(root:string, inspectTerm?:string, impact=false,profile?:ScopeProfile):Promise<[GitSnapshot|null,Inventory|null]>{
@@ -498,8 +517,11 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
   // Avoid a second filesystem walk in Node and sequential fallbacks on NTFS.
   if(layout && process.platform==="win32"){
     const indexStart=profile?performance.now():0;
-    const tracked=readTrackedIndexPaths(root,layout);
+    const guide=!inspectTerm && !impact;
+    const nativeGuide=guide?prepareTrackedGuideChanges(root,layout):undefined;
+    const tracked=guide?nativeGuide?.files:readTrackedIndexPaths(root,layout);
     profile?.("index",indexStart,tracked?"native-inventory":"unavailable");
+    if(nativeGuide)return prepareWindowsGuideScope(root,layout,nativeGuide,profile);
     if(tracked){
       const inventorySnapshot = async ():Promise<[GitSnapshot,Inventory]|undefined> => {
         // diff-files preloads tracked stats using Git's parallel index reader.
@@ -513,7 +535,6 @@ export async function prepareColdScope(root:string, inspectTerm?:string, impact=
         return snapshotFromChanges(root,layout,tracked,untracked,staged,changed,
           untracked.length || staged.length || changed.length ? "dirty" : "clean",profile);
       };
-      if(!inspectTerm && !impact)return prepareWindowsGuideScope(root,layout,tracked,profile);
       // A single unqualified lowercase-initial name is the first literal of
       // inspect. Overlap its read-only search with status on large worktrees.
       // Dirty snapshots use the normal search after status has settled.
@@ -575,6 +596,10 @@ export async function gitSnapshot(projectRoot:string,query?:string,profile?:Scop
   // The TTL bounds discovery of previously clean or new paths. A modified
   // dirty file, branch/index change or manual guide edit invalidates immediately.
   if(old && (!old.firstQuery || old.firstQuery===query) && Date.now()-old.checkedAt<GIT_TTL_MS && await metadata(old.markers)===old.stamp)return old;
+  return refreshGitSnapshot(root,profile,old);
+}
+
+async function refreshGitSnapshot(root:string,profile?:ScopeProfile,old?:GitSnapshot):Promise<GitSnapshot|null>{
   const [rows,layout]=await Promise.all([
     requireGitPaths(root,["status","--branch","--no-ahead-behind","--porcelain=v2","-z","--no-renames","--untracked-files=all","--","."]),
     layouts.get(root)??requireGitPaths(root,layoutArgs).then(r=>rememberLayout(root,r?.join("")??null))
