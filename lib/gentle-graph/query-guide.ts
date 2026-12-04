@@ -12,6 +12,9 @@ import { inspectSteps } from "./query-inspect.ts";
 import { getLookup,loadArchGuide,searchIndexedFiles,saveGraphIndex } from "./store.ts";
 import { guideTest,isTestFile,resolveImport } from "./languages/registry.ts";
 import { indexSpecificFiles, listWorkspaceFiles, syncGraphIndex } from "./indexer.ts";
+import {guideTestRange,inferredDispatchSite,namedGuideConstant} from "./guide-test-range.ts";
+import {planGuideHeader} from "./format.ts";
+import {stripCommentsAndStrings} from "./languages/lexer-core.ts";
 import type { GuideRecommendation, CodeSymbol, GraphIndex, FileNode } from "./types.ts";
 /**
  * @gentle-domain graph
@@ -73,7 +76,10 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     let hits: string[] | null = null;
     try { hits = gitGrepFilesSync(resolved,terms,Infinity); }
     catch (error) { if (!(error instanceof GitScopeError)) throw error; }
-    const files = (hits ?? Object.keys(scope.index.files)).filter(f=>scope.paths.has(f));
+    // Small inventories may be outside a usable Git grep pathspec (e.g.
+    // untracked files on Windows). Keep that fallback bounded to indexed files.
+    const candidates=hits?.length || scope.knownFiles.length>500 ? hits : null;
+    const files = (candidates ?? Object.keys(scope.index.files)).filter(f=>scope.paths.has(f));
     return terms.flatMap(term=>literalSites(resolved,files,term));
   };
   const sites = findSites(literals);
@@ -133,7 +139,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       if (symbol.contracts?.some(c => /^(?:IRequestHandler|INotificationHandler)$/.test(c))) signals.add("CQRS");
     }
   }
-  const profile = detectArchitecture(resolved, scope.knownFiles, scope.manifests, [...signals].sort(),profileCache);
+  const profile = detectArchitecture(resolved, scope.knownFiles, scope.manifests, [...signals].sort(), profileCache, scope.sourceFolders);
   const labels = profile.architectures.join(" + ");
   if (labels || profile.frameworks.length) {
     guide.architecture = [labels, profile.frameworks.length ? "(" + profile.frameworks.join(", ") + ")" : ""].filter(Boolean).join(" ");
@@ -167,7 +173,6 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       }
   }
   const lookup=getLookup(index);
-  const neighborExports = new Set(guide.recommendedModules.slice(1,3).flatMap(m=>index.files[m.file].exports));
   const top = guide.recommendedModules.slice(0, 3);
   const missingTests = new Set(top.map(module => path.posix.parse(module.file).name));
   const testByStem = new Map<string, string>();
@@ -187,48 +192,95 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
   // ordinary identifiers explicitly marked with backticks or call syntax.
   const identifiers = new Set<string>();
   for(const m of intent.matchAll(/`(?:[$_\p{ID_Start}][$\p{ID_Continue}]*\.)*([$_\p{ID_Start}][$\p{ID_Continue}]*)`|([$_\p{ID_Start}][$\p{ID_Continue}]*)(\s*\()?/gu)){
-    if(m[1] || m[3] || /[a-z][A-Z]|[_$]/.test(m[2]))identifiers.add(m[1] ?? m[2]);
+    if(m[1] || m[3] || /[a-z][A-Z]|[_$]|^[A-Z][A-Z0-9_]+$/.test(m[2]))identifiers.add(m[1] ?? m[2]);
   }
-  for (const module of top) {
+  const short=(s:CodeSymbol)=>s.name.split(/::|\./).at(-1)!;
+  const callersOf=(s:CodeSymbol)=>lookup.callersByName.get(s.name)??
+    (lookup.symbolByName.get(short(s))?.length===1?lookup.callersByName.get(short(s)):[])??[];
+  const importsOwner=(caller:CodeSymbol,owner:string)=>index.files[caller.file]?.imports.some(
+    spec=>resolveImport(caller.file,spec,scope.paths,resolved)===owner);
+  const relevant=(s:CodeSymbol)=>words.filter(word=>short(s).toLowerCase().includes(word)).length;
+  const entryImports=new Set(entry?.imports.map(spec=>resolveImport(entry.path,spec,scope.paths,resolved)));
+  const handlerIntent=!literals.length && words.some(word=>word==="handler" || word==="dispatch");
+  const ranked=top.map(module=>{
     const node=index.files[module.file];
-    const operations=node.symbols.filter(s=>s.exported && (s.kind==="function" || s.kind==="method" || s.kind==="const"));
-    const score=(s:CodeSymbol)=> (module.file===entry?.path && s.calls.some(c=>neighborExports.has(c))?12:0)+(entryCalls.has(s.name)?6:0)+words.filter(w=>s.name.toLowerCase().includes(w)).length*2
-      +Number(s.calls.length>0);
-    const site=sites.find(s=>s.file===module.file);
-    const named = operations.filter(op => identifiers.has(op.name));
-    const symbol=site ? containingSymbol(node.symbols,site.line) ?? (named.length>1 ? named[0] : undefined) : operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
-    if (!symbol) {
-      if(site){
-        module.range={symbol:site.literal,start:site.line,end:site.line};
-        module.coordinate=site.literal+" L"+site.line+"-"+site.line;
+    const operations=node.symbols.filter(s=>s.exported && ["function","method","const"].includes(s.kind));
+    const named=node.symbols.filter(s=>s.exported && (identifiers.has(s.name)||identifiers.has(short(s))));
+    const constant=namedGuideConstant(resolved,module.file,identifiers);
+    const site=sites.find(s=>s.file===module.file && (!constant || s.line>=constant.start && s.line<=constant.end)) ??
+      (handlerIntent && operations.some(op=>/^(?:handle|dispatch)/i.test(short(op)))
+        ? inferredDispatchSite(resolved,module.file,words) : undefined);
+    const contained=site && containingSymbol(node.symbols,site.line);
+    const dependency=entryImports.has(module.file) && operations.filter(s=>entryCalls.has(short(s)) && relevant(s)).length>=2;
+    const score=(s:CodeSymbol)=> {
+      const called=callersOf(s).some(c=>c.file!==s.file && !isTestFile(c.file) && importsOwner(c,s.file));
+      const small=s.endLine-s.line<6;
+      return relevant(s)*2 + (called?8:0) + (entryCalls.has(short(s)) && module.file!==entry?.path?3:0)
+        +Math.min(5,s.endLine-s.line) + Number(s.calls.length>0)
+        -(small && /^(?:is|has|can|should)[A-Z]/.test(short(s))?12:0);
+    };
+    let symbol:CodeSymbol|undefined;
+    if(!site || contained || named.length>1 || constant)
+      symbol=named[0] ?? contained ?? operations.sort((a,b)=>score(b)-score(a))[0] ?? node.symbols[0];
+    return {module,symbol,named,constant,site,priority:constant || named.length?3:site?.weight===4?2:dependency?1:0};
+  });
+  // Only change the displayed lead on positive evidence. Module membership
+  // and the dependency tie-break remain rankModules' responsibility.
+  const entryRow=ranked[0];
+  const primary=ranked.reduce((best,row)=>!best || row.priority>best.priority?row:best,entryRow);
+  if(primary && primary!==entryRow){
+    // A promoted dependency owns the work; keep its unambiguous entry caller
+    // as the coordinate of the original module, not an unrelated export.
+    if(primary.priority===1 && primary.symbol && !entryRow.site &&
+       lookup.symbolByName.get(primary.symbol.name)?.length===1){
+      const callers=callersOf(primary.symbol).filter(s=>s.exported && s.file===entryRow.module.file);
+      if(callers.length===1)entryRow.symbol=callers[0];
+    }
+    const i=guide.recommendedModules.indexOf(primary.module);
+    guide.recommendedModules.splice(i,1);
+    guide.recommendedModules.unshift(primary.module);
+  }
+  const testAnchors=new Map<string,{literals:string[]; constant:boolean}>();
+  for (const {module,symbol,named,constant,site} of ranked) {
+    const stem=path.posix.parse(module.file).name;
+    const callers=symbol && !constant ? callersOf(symbol) : [];
+    module.associatedTest=callers.find(s=>isTestFile(s.file))?.file ?? testByStem.get(stem);
+    if (constant) module.range=constant;
+    else if (symbol) {
+      const spans=named.length>1?named:[symbol];
+      let start=Math.min(site?.line ?? Infinity,...spans.map(op=>op.line));
+      let end=Math.max(site?.line ?? 0,...spans.map(op=>op.endLine));
+      let name=spans.map(op=>op.name).join(",");
+      if(end-start+1>100 && (spans.length>1 || site)){
+        start=symbol.line;end=symbol.endLine;name=symbol.name;
       }
-      module.associatedTest=testByStem.get(path.posix.parse(module.file).name);
-      continue;
-    }
-    let range = named.length > 1 ? named : [symbol];
-    let start = Math.min(site?.line ?? Infinity,...range.map(op => op.line));
-    let end = Math.max(site?.line ?? 0,...range.map(op => op.endLine));
-    if(range.length>1 && end-start+1>100){
-      range=[symbol]; start=symbol.line; end=symbol.endLine;
-    }
-    module.range={symbol:range.map(op => op.name).join(","),start,end};
-    module.coordinate=module.range.symbol+" L"+start+"-"+end + (site && site.line>=start && site.line<=end ? " "+site.literal+" @"+site.line : "");
-    const short=symbol.name.split(/::|\./).at(-1);
-    const callers=lookup.callersByName.get(symbol.name)??(lookup.symbolByName.get(short)?.length===1?lookup.callersByName.get(short):[])??[];
-    const caller=callers.find(s=>s.file===entry?.path && s.file!==module.file) ?? callers.find(s=>s.file!==module.file);
-    if(caller && lookup.symbolByName.get(symbol.name)?.length===1 && (!sqlGuide || sqliteBackend().uniqueSqlSymbol(resolved,symbol.name))){
-      try {
-        const lines=fs.readFileSync(path.join(resolved,caller.file),"utf8").split(/\r?\n/);
-        const name=short.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+      module.range={symbol:name,start,end};
+    } else if(site) module.range={symbol:site.literal,start:site.line,end:site.line};
+    const range=module.range;
+    if(!range)continue;
+    const includedSite=site && site.line>=range.start && site.line<=range.end;
+    module.coordinate=`${range.symbol} L${range.start}-${range.end}${includedSite && (symbol || constant)?` ${site.literal} @${site.line}`:""}`;
+    if(symbol && !constant && lookup.symbolByName.get(symbol.name)?.length===1 &&
+       (!sqlGuide || sqliteBackend().uniqueSqlSymbol(resolved,symbol.name))){
+      const crossFile=callers.filter(s=>s.file!==module.file);
+      const caller=crossFile.find(s=>!isTestFile(s.file) && importsOwner(s,module.file)) ??
+        crossFile.find(s=>s.file===entry?.path) ?? crossFile[0];
+      if(caller)try {
+        const source=fs.readFileSync(path.join(resolved,caller.file),"utf8");
+        const lines=stripCommentsAndStrings(source,index.files[caller.file]?.language ?? "").split(/\r?\n/);
+        const name=short(symbol).replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
         const call=new RegExp("\\b"+name+"\\s*\\(");
         for(let line=caller.line;line<=caller.endLine;line++) if(call.test(lines[line-1]??"")){
           module.caller=caller.file+":"+line;break;
         }
       } catch { /* A concurrent edit may remove the caller. */ }
     }
-    const stem=path.posix.parse(module.file).name;
-    module.associatedTest=callers.find(s=>isTestFile(s.file))?.file ??
-      testByStem.get(stem);
+    if(module.associatedTest && (symbol || constant)){
+      let anchors:string[]=[];
+      if(includedSite)anchors=literals.length?literals.filter(literal=>sites.some(s=>
+        s.file===module.file && s.literal===literal && s.line>=range.start && s.line<=range.end)):[site.literal];
+      testAnchors.set(module.file,{literals:anchors,constant:Boolean(constant)});
+    }
   }
   if (options.includeSnippets) {
     const tokens = tokenizeIntent(intent);
@@ -237,7 +289,17 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const selected = candidates.sort((a,b) => score(b)-score(a)).slice(0,3);
     guide.subgraph = selected.flatMap(s => runSync(resolved,inspectSteps(s.id,{maxMatches:1},resolved,scope)));
   }
-  guide.coChanged=coChanged(resolved,top[0]?.file,options.scope);
+  if(testAnchors.size){
+    const {top,testRows}=planGuideHeader(guide);
+    for(const i of testRows){
+      const module=top[i];
+      const anchors=testAnchors.get(module.file);
+      const {associatedTest,range}=module;
+      if(anchors && associatedTest && range)module.testRange=guideTestRange(resolved,associatedTest,range.symbol.split(","),
+        anchors,spec=>resolveImport(associatedTest,spec,scope.paths,resolved)===module.file);
+    }
+  }
+  guide.coChanged=coChanged(resolved,guide.recommendedModules[0]?.file,options.scope);
   if (/\b(create|add|implement|introduce|crear|agregar|añadir|implementar)\b/i.test(intent)) {
     const registered=guide.matchingPatterns.map(p=>p.entry.split("#")[0]);
     const annotated=guide.recommendedModules.filter(m=>m.reuseNotes.length &&

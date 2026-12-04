@@ -1,0 +1,9 @@
+# Guide coordinates
+
+`graph_guide` displays up to three source rows. Explicit symbols and recognized protocol dispatch sites take precedence over small helpers. A real import and call can also identify the implementation behind a discovery entry point. A protocol literal outside all symbols keeps its own line unless an explicit constant or multi-symbol match takes precedence. The separate module candidate ranking still selects the candidate set.
+
+A row can end in `test tests/example.test.ts L12-20` when a unique case or enclosing suite in the associated JavaScript/TypeScript file proves a call through a named value import (including aliases) from the source row's module. Dispatch literals must appear as arguments to the bound operation; constant contracts can be anchored by an explicit membership check on the imported constant. Titles, strings or comments alone, and calls inside nested function definitions are not proof. Ranges are one-based and inclusive. Without a unique provable match, the row still shows the legacy `test tests/example.test.ts` candidate without a range. Test resolution reads only candidates for the three displayed source rows.
+
+Child guide output reserves room for the primary source row and its exact `read(...)` before optional rows and snippets. `GG-EVIDENCE/1` shares the 1,199-byte cap (3,000 with snippets). It carries the primary source and can also carry a verified exact test range when the relevant entries fit; files that changed since publication require revalidation. If the primary row, read, and minimum evidence envelope cannot all fit (for example, with a very long multibyte path), the guide remains bounded and does not emit a partial envelope.
+
+`tests/fixtures/guide-owner-replays.json` preserves all 13 observed intents and transcript coordinates. The offline replay tests reconstruct the relevant source and test shapes; they don't require the original worktrees or model calls.
