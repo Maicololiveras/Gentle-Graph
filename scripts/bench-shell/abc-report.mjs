@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const fields=["tokens","input","cacheRead","cacheWrite","output","costUSD","elapsedMs","firstEditMs","turns","patchBytes"];
+const fields=["tokens","input","cacheRead","cacheWrite","output","costUSD","elapsedMs","firstEditMs","firstVerifiedEditMs","postEditMs","turns","patchBytes"];
 const table=(headers,rows)=>[headers,headers.map(()=>"---"),...rows].map(row=>"| "+row.map(v=>v??"N/D").join(" | ")+" |").join("\n");
 
 export function reportABC(manifest){
@@ -37,9 +37,12 @@ export function reportABC(manifest){
       ...tools.map(t=>[t,...group.map(r=>String(r.tools[t]??0)+" ("+(r.nested[t]??0)+" anidadas)")]),
       ["Búsquedas",...group.map(r=>r.searches)],["Uso del grafo",...group.map(r=>r.graphUsed?"sí":"no")]
     ]));
+    if(manifest.profile==='delegated')for(const row of group){
+      lines.push('',`Verify (${row.arm})`,row.verifyIntervals?.length?table(['Tarea','Inicio','Fin','Duración (ms)','graph_guard_diff','read','Búsquedas'],row.verifyIntervals.map(v=>[v.id,v.startedAt,v.endedAt,v.durationMs,v.guardCalls,v.reads,v.searches])):'No medido');
+    }
     for(const row of group)for(const guide of row.guideReplay??[]){
-      lines.push("", "Guide "+guide.id+" ("+row.arm+")", table(["Suggested ranges","Next read","Offset","Limit","Used range","Repeated searches","First verified edit (ms)"],[
-        [guide.suggestions?.map(s=>s.file+" L"+s.start+"-"+s.end).join(", "),guide.nextRead,guide.offset,guide.limit,guide.usedRange,guide.repeatedSearches,guide.firstVerifiedEditMs]
+      lines.push("", "Guide "+guide.id+" ("+row.arm+")", table(["Suggested ranges","Next read","Offset","Limit","Used range","Exact range","Requested lines","Exact owner","Exact test","Broad read","Repeated searches","First verified edit (ms)"],[
+        [guide.suggestions?.map(s=>s.file+" L"+s.start+"-"+s.end).join(", "),guide.nextRead,guide.offset,guide.limit,guide.usedRange,guide.exactRange,guide.requestedLines,guide.exactOwnerRead,guide.exactTestRead,guide.broadRead,guide.repeatedSearches,guide.firstVerifiedEditMs]
       ]));
     }
     const telem=group.find(r=>r.arm==="C")?.telemetry;
@@ -49,7 +52,7 @@ export function reportABC(manifest){
       ])), "Unmatched captured calls: "+telem.missing+"; malformed rows: "+telem.malformed);
     }
   }
-  lines.push("","## Consolidado","","Tiempos en milisegundos. Un importe o una primera edición sin medición se conserva como N/D.","",
+  lines.push("","## Consolidado","","firstEditMs: primer intento. firstVerifiedEditMs: inicio del primer edit con resultado exitoso de la herramienta, no prueba de corrección funcional. postEditMs: primer intento → cierre del agente, no tiempo exclusivo de verificación. Tiempos en milisegundos. Un importe o una primera edición sin medición se conserva como N/D.","",
     table(["Métrica","Σ A","Media A","Σ B","Media B","Σ C","Media C","Ahorro C/A %","Ahorro C/B %"],
       Object.entries(totals).map(([key,v])=>[key,...["A","B","C"].flatMap(arm=>[v[arm].sum,v[arm].average]),v.CvsA,v.CvsB])));
   lines.push("","## Evidencia","",...rows.map(row=>"- "+row.folder+" (sessions/, calls.jsonl, verification-tests.txt, verification-tsc.txt, changes.patch, results.json)"));
