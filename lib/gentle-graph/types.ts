@@ -11,7 +11,7 @@ export type SymbolKind =
 export interface SourceSite {
   qualified?: string;
   target: string;
-  role: "Execute" | "CanExecute" | "Binding" | "Test call";
+  role: "Execute" | "CanExecute" | "Binding" | "Test call" | "Call";
   line: number;
   text?: string;
 }
@@ -90,7 +90,35 @@ export interface SymbolRef {
   hop: number;
 }
 
+export type CheckoutDirty = "clean" | "dirty" | "unknown";
+export type CheckoutContext =
+  | {kind:"branch"; branch:string; head:string; dirty:CheckoutDirty}
+  | {kind:"detached"; head:string; dirty:CheckoutDirty}
+  | {kind:"unborn"; branch?:string; dirty:CheckoutDirty}
+  | {kind:"no-git" | "unknown"};
+
+export type QueryPartialReason =
+  | "deadline" | "candidate-limit" | "source-size-limit" | "git-error" | "git-timeout" | "scope-unavailable" | "worker-error";
+export interface QueryTrace {
+  checkout?: CheckoutContext;
+  index?: "cold" | "warm";
+  cacheHit?: boolean;
+  partialReasons?: QueryPartialReason[];
+}
+
+export type CallLink = {caller:string; file:string; callee:string} & (
+  | {evidence:"resolved"; line:number; targetFile:string}
+  | {evidence:"inferred"; line?:never; targetFile?:string}
+);
+export interface QueryRelationships {
+  /** Each path is ordered from the outer caller to the queried operation. */
+  paths: CallLink[][];
+  context: {kind:"import" | "binding" | "file-level"; file:string; name?:string; line?:number}[];
+}
+
 export interface InspectResult {
+  trace?: QueryTrace;
+  relationships?: QueryRelationships;
   literalReference?: {name:string; line:number};
   implementations?: SymbolRef[];
   alternatives?: string[];
@@ -102,6 +130,8 @@ export interface InspectResult {
 }
 
 export interface ImpactResult {
+  trace?: QueryTrace;
+  relationships?: QueryRelationships;
   coChanged?: string;
   partial?: boolean;
   alternatives?: string[];
@@ -116,9 +146,10 @@ export interface ImpactResult {
 }
 
 export interface GuideRange { symbol:string; start:number; end:number }
-export interface GuideSource extends GuideRange { file:string; associatedTest?:string }
+export interface GuideSource extends GuideRange { file:string; associatedTest?:string; testRange?:GuideRange }
 export interface ModuleRecommendation {
   range?: GuideRange;
+  testRange?: GuideRange;
   coordinate?: string;
   caller?: string;
   associatedTest?: string;
@@ -130,6 +161,7 @@ export interface ModuleRecommendation {
 }
 
 export interface GuideRecommendation {
+  trace?: QueryTrace;
   coChanged?: string;
   example?: string;
   subgraph?: InspectResult[];

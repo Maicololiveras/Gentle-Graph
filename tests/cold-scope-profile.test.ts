@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import {execFileSync,spawnSync} from "node:child_process";
+import child, {execFileSync,spawnSync} from "node:child_process";
+import {syncBuiltinESMExports} from "node:module";
+import {promisify} from "node:util";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -82,6 +84,106 @@ it("uses the Windows cold guide metadata plan for a tracked linked checkout", {s
   assert.ok(scopeEvents.some(e=>e.phase==="plan" && e.detail==="guide-metadata"));
 });
 
+it("overlaps the staged diff with Windows cold guide's tracked sweep", {skip:process.platform!=="win32"},async t=>{
+  const {linked}=fixture(t);
+  fs.writeFileSync(path.join(linked,"auth.ts"),"export function verifyStaged() { return false; }\n");
+  git(linked,"add","auth.ts");
+  const lstat=fs.lstat;
+  let pending=0;
+  t.mock.method(fs,"lstat",(file:fs.PathLike,options:{bigint:true},callback:(...args:unknown[])=>void)=>{
+    pending++;
+    // Release on the next turn even on the serial implementation, so RED
+    // reports the observed ordering instead of waiting for a timeout.
+    setImmediate(()=>lstat(file,options,(...args)=>{pending--;callback(...args);}));
+  });
+  const exec=promisify(child.execFile);
+  const launches:{args:string[];pending:number}[]=[];
+  let afterStagedRead:(()=>Promise<void>)|undefined;
+  const run=(file:string,args:string[],options:child.ExecFileOptions)=>{
+    launches.push({args,pending});
+    const result=exec(file,args,options);
+    const after=args[0]==="diff"?afterStagedRead:undefined;
+    if(!after)return result;
+    return Object.assign(result.then(async output=>{await after();return output;}),{child:result.child});
+  };
+  const execFile=child.execFile;
+  Object.assign(child,{execFile:Object.assign(()=>{throw new Error("Expected promisified execFile");},{[promisify.custom]:run})});
+  syncBuiltinESMExports();
+  t.after(()=>{child.execFile=execFile;syncBuiltinESMExports();});
+  const {prepareColdScope}=await import("../lib/gentle-graph/git-scope.ts");
+  const [snapshot,inventory]=await prepareColdScope(linked);
+  assert.deepEqual(launches.map(event=>event.args),[["diff","--cached","--name-only","--no-renames","-z","--","."]]);
+  assert.equal(snapshot?.checkout.kind,"detached");
+  assert.equal(snapshot.checkout.dirty,"dirty");
+  assert.deepEqual(snapshot.dirty,["auth.ts"]);
+  assert.equal(inventory?.files.length,512);
+  assert.deepEqual(inventory?.untracked,[]);
+  assert.ok(launches[0].pending>0,"staged diff must start while tracked lstat callbacks are outstanding");
+
+  async function race(root:string,mutate:()=>void){
+    // Invalidate native evidence after the tracked scan finished and the child
+    // produced its staged diff, but before the caller can consume that diff.
+    // A generation check at the end of the scan alone would miss this change.
+    const {promise,resolve}=Promise.withResolvers<void>();
+    launches.length=0;
+    afterStagedRead=async()=>{await promise;mutate();};
+    const result=await prepareColdScope(root,undefined,false,phase=>{if(phase==="tracked-metadata")resolve();});
+    assert.ok(launches[0].pending>0);
+    assert.deepEqual(launches.map(({args})=>args[0]),["diff","status","ls-files"]);
+    assert.ok(launches[1].args.includes("--porcelain=v2"));
+    return result;
+  }
+
+  await t.test("rechecks the index generation after the staged read",async t=>{
+    const {root}=fixture(t);
+    const [state,paths]=await race(root,()=>{
+      fs.writeFileSync(path.join(root,"added.ts"),"export const added = true;\n");
+      git(root,"add","added.ts");
+    });
+    assert.equal(state?.checkout.kind,"branch");
+    assert.equal(state.checkout.dirty,"dirty");
+    assert.deepEqual(state.dirty,["added.ts"]);
+    assert.equal(paths?.files.length,513);
+    assert.ok(paths.files.includes("added.ts"));
+    assert.deepEqual(paths.untracked,[]);
+  });
+
+  await t.test("does not stamp old evidence with a newer index generation",async t=>{
+    const {root}=fixture(t);
+    launches.length=0;
+    afterStagedRead=undefined;
+    const lstatMarker=fs.promises.lstat;
+    let replaced=false;
+    t.mock.method(fs.promises,"lstat",async (file:fs.PathLike,options?:{bigint?:boolean})=>{
+      if(!replaced && path.basename(String(file))==="index"){
+        replaced=true;
+        fs.writeFileSync(path.join(root,"late.ts"),"export const late = true;\n");
+        git(root,"add","late.ts");
+      }
+      return lstatMarker(file,options);
+    });
+    const [state,paths]=await prepareColdScope(root);
+    assert.equal(replaced,true);
+    assert.deepEqual(launches.map(({args})=>args[0]),["diff","status","ls-files"]);
+    assert.equal(state?.checkout.kind,"branch");
+    assert.equal(state.checkout.dirty,"dirty");
+    assert.deepEqual(state.dirty,["late.ts"]);
+    assert.ok(paths?.files.includes("late.ts"));
+  });
+
+  await t.test("rechecks the branch even when the commit is unchanged",async t=>{
+    const {root}=fixture(t);
+    const commit=git(root,"rev-parse","HEAD").trim();
+    git(root,"branch","replacement");
+    const [state,paths]=await race(root,()=>git(root,"symbolic-ref","HEAD","refs/heads/replacement"));
+    assert.ok(state);
+    assert.deepEqual(state.checkout,{kind:"branch",branch:"replacement",head:commit,dirty:"clean"});
+    assert.deepEqual(state.dirty,[]);
+    assert.equal(paths?.files.length,512);
+    assert.deepEqual(paths.untracked,[]);
+  });
+});
+
 it("uses one native status plan for Windows cold guide with a packed branch ref", {skip:process.platform!=="win32"},t=>{
   for(const ignored of [false,true]){
     const {root}=fixture(t);
@@ -126,4 +228,5 @@ it("keeps native Git inventory when a linked checkout has an unsupported index",
   assert.match(text,/extra\.ts.*extraToken/);
   assert.ok(scopeEvents.some(e=>e.graphProfile==="git" && e.command==="status"));
   assert.ok(scopeEvents.some(e=>e.graphProfile==="git" && e.command==="ls-files"));
+  if(process.platform==="win32")assert.ok(!scopeEvents.some(e=>e.graphProfile==="git" && e.command==="diff"));
 });

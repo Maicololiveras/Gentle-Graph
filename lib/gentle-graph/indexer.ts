@@ -2,14 +2,16 @@ import {refreshAliases,isAliasConfig} from "./path-aliases.ts";
 import {invalidateLookup} from "./store.ts";
 import {existingBackend} from "./sqlite-backend.ts";
 import { isManifest } from "./arch-detector.ts";
-import { coldTrackedPaths,gitPathsSync,GitScopeError,gitDirtyFilesSync, gitInventory, gitWorkspaceInventory } from "./git-scope.ts";
+import { checkoutAtRoot,coldTrackedPaths,gitPathsSync,GitScopeError,gitDirtyFilesSync, gitInventory, gitWorkspaceInventory, inventoryCheckout } from "./git-scope.ts";
 import {workerData} from "node:worker_threads";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { languageForExtension, isTestFile, isIndexableFile, parseSourceFile, resolveImport } from "./languages/registry.ts";
 import { patchLookup, loadArchGuide, loadGraphIndex, updateArchGuide, saveGraphIndex } from "./store.ts";
-import type { ArchGuideStore, FileNode, GraphIndex, SyncStats } from "./types.ts";
+import type { ArchGuideStore, CheckoutContext, FileNode, GraphIndex, QueryTrace, SyncStats } from "./types.ts";
+import {gitPartialReason,mergeTrace} from "./checkout-context.ts";
+import {sourceSurfaceRevision} from "./source-surface.ts";
 
 export const SYNC_TTL_MS = 2000;
 const profileIndex = process.env.GENTLE_GRAPH_PROFILE === "1" && workerData?.kind === "inspect";
@@ -145,6 +147,8 @@ function classifyFiles(root:string,tracked:Inventory|null){
   const files: string[] = [], manifests: string[] = [], contracts: string[] = [], tests: string[] = [];
   const aliasConfigs:string[]=[];
   const folders = new Set<string>([""]);
+  const sourceFolders = new Set<string>();
+  let lastSourceFolder = "";
   // Git emits adjacent files from the same directory. Reuse its exclusion decision.
   const nuget=new Map<string,boolean>();
   let folder = "", skipFolder = false, contractFolder = false;
@@ -172,15 +176,20 @@ function classifyFiles(root:string,tracked:Inventory|null){
       if (file.indexOf(".", slash + 1) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) continue;
       if (isCSharp && !isIndexableFile(file)) continue;
       files.push(file);
+      // Unlike the TTL's folder set, architecture sees only accepted sources.
+      if (folder && folder !== lastSourceFolder) {
+        sourceFolders.add(folder.slice(0, -1));
+        lastSourceFolder = folder;
+      }
       if (file.includes(".svelte") ? isTestFile(file) : adapter.test?.test(file)) tests.push(file);
       if (file.endsWith("build.gradle.kts") || file.endsWith("Package.swift")) manifests.push(file);
     } else if (isManifest(file)) manifests.push(file);
     if (contractFolder && isContract(file)) contracts.push(file);
   }
-  return { aliasConfigs, knownFiles: files, tests, manifests, contracts, folders, git: tracked !== null, untracked: tracked?.untracked };
+  return { aliasConfigs, knownFiles: files, tests, manifests, contracts, folders, sourceFolders, git: tracked !== null, untracked: tracked?.untracked };
 }
 
-type Scope = { git:boolean; tests: string[]; manifests: string[]; contracts: string[]; knownFiles: string[]; paths: Set<string>; mode: "full" | "jit"; dirty: string[] };
+type Scope = { trace:QueryTrace; git:boolean; tests: string[]; manifests: string[]; contracts: string[]; knownFiles: string[]; sourceFolders?: ReadonlySet<string>; paths: Set<string>; mode: "full" | "jit"; dirty: string[] };
 type CachedScope = { scope: Scope; time: number; discoveredAt: number; folders: Set<string>; stalePatterns: number };
 const scopes = new WeakMap<GraphIndex, CachedScope>();
 
@@ -210,7 +219,7 @@ function likelyMinified(content: string): boolean {
   return false;
 }
 
-export function indexSpecificFiles(projectRoot: string, files: Iterable<string>, options: { index?:GraphIndex; prepared?:Record<string,FileNode>; followImports?: number; paths?: Set<string>; preview?: boolean; fullParseFiles?: Set<string>; deferSave?: Set<string>; deadline?:number } = {}) {
+export function indexSpecificFiles(projectRoot: string, files: Iterable<string>, options: { index?:GraphIndex; prepared?:Record<string,FileNode>; followImports?: number; paths?: Set<string>; preview?: boolean; fullParseFiles?: Set<string>; deferSave?: Set<string>; deadline?:number; onSourceSizeLimit?: () => void } = {}) {
   const root = path.resolve(projectRoot);
   const index = options.index ?? loadGraphIndex(root);
   const paths = options.paths ?? new Set(listWorkspaceFiles(root).knownFiles);
@@ -223,9 +232,10 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
     if (!paths.has(file)) return;
     const abs = path.join(root, file);
     const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.size > MAX_SOURCE_BYTES) return;
+    if (!stat?.isFile()) return;
+    if (stat.size > MAX_SOURCE_BYTES) { options.onSourceSizeLimit?.(); return; }
     const preview = options.preview && !options.fullParseFiles?.has(file);
-    const surfaceRevision = /\.svelte(?:\.[cm]?[jt]s)?$|(?:^|\/)\+(?:page|layout|error|server)(?:\.server)?\.[cm]?[jt]s$/.test(file) ? "svelte2:" : "";
+    const surfaceRevision = sourceSurfaceRevision(file);
     const reusable = cached && cached.sha256.startsWith(surfaceRevision) && (!cached.preview || preview);
     if (reusable && cached.mtimeMs === stat.mtimeMs) return cached;
     const content = fs.readFileSync(abs, "utf8");
@@ -281,7 +291,10 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
 }
 
 const aliasRevisions=new WeakMap<GraphIndex,string>();
-function discoverScope(projectRoot: string, options: boolean | { scope?:string; guidePreview?:boolean; fullSync?: boolean; inventory?: ReturnType<typeof gitInventory>; dirty?: string[]; refresh?: boolean } = {}) {
+function indexProvenance(index:GraphIndex):"cold"|"warm" {
+  return scopes.has(index) || index.updatedAt!=="1970-01-01T00:00:00.000Z" ? "warm" : "cold";
+}
+function discoverScope(projectRoot: string, options: boolean | { scope?:string; guidePreview?:boolean; fullSync?: boolean; inventory?: ReturnType<typeof gitInventory>; dirty?: string[]; refresh?: boolean; checkout?:CheckoutContext } = {}) {
   const root = path.resolve(projectRoot);
   const index = loadGraphIndex(root);
   const requested=typeof options==="object"?options.scope:undefined;
@@ -290,12 +303,16 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
   const refresh = typeof options === "object" && (options.refresh || options.inventory !== undefined || options.dirty !== undefined);
   if (!requested && !refresh && !force && previous && aliasRevisions.get(index)===refreshAliases(root) && performance.now() - previous.time < SYNC_TTL_MS &&
       (previous.scope.mode === "jit" ? currentJitScope(root, index, previous) : previous.scope.knownFiles.length <= 500)) {
-    return { index, ...previous.scope, stats: { scanned: 0, updated: 0, removed: 0, durationMs: 0, stalePatterns: previous.stalePatterns } };
+    return { index, ...previous.scope, trace:{...previous.scope.trace,index:"warm" as const}, stats: { scanned: 0, updated: 0, removed: 0, durationMs: 0, stalePatterns: previous.stalePatterns } };
   }
   const discoveredAt = Date.now();
   const provided = typeof options === "object" ? options.inventory : undefined;
   const inventory = provided === undefined ? (force ? gitInventory(root) : gitWorkspaceInventory(root)) : provided;
-  const { aliasConfigs, knownFiles, tests, git, contracts, manifests, folders, untracked } = listWorkspaceFiles(root, inventory);
+  const { aliasConfigs, knownFiles, tests, git, contracts, manifests, folders, sourceFolders, untracked } = listWorkspaceFiles(root, inventory);
+  const trace:QueryTrace={
+    checkout:(typeof options==="object" ? options.checkout : undefined) ?? inventoryCheckout(inventory) ?? (git ? checkoutAtRoot(root) : {kind:"no-git"}),
+    index:requested ? "cold" : indexProvenance(index),
+  };
   const revision=refreshAliases(root,aliasConfigs);
   if(aliasRevisions.get(index)!==revision){invalidateLookup(index);aliasRevisions.set(index,revision);}
   if(requested){
@@ -305,11 +322,11 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
     const local:GraphIndex={version:index.version,projectRoot:root,updatedAt:"",files:Object.create(null)};
     const {stats}=indexSpecificFiles(root,knownFiles.filter(inside),{index:local,paths:new Set(knownFiles),preview:typeof options==="object"&&options.guidePreview,followImports:1,deferSave:new Set()});
     const paths=new Set(Object.keys(local.files));
-    return {git,index:local,paths,knownFiles:[...paths],tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
+    return {trace,git,index:local,paths,knownFiles:[...paths],sourceFolders:undefined,tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
       manifests:manifests.filter(inside),dirty:[],mode:"full" as const,stats};
   }
   const dirty = git && !force && knownFiles.length > 500 ? ((typeof options==="object" ? options.dirty : undefined) ?? inventory?.dirty ?? gitDirtyFilesSync(root, untracked)) : null;
-  const scope: Scope = { git, knownFiles, tests, manifests, contracts, paths: new Set(knownFiles), mode: dirty === null ? "full" : "jit", dirty: dirty ?? [] };
+  const scope: Scope = { trace, git, knownFiles, tests, manifests, contracts, sourceFolders, paths: new Set(knownFiles), mode: dirty === null ? "full" : "jit", dirty: dirty ?? [] };
   const guide = loadArchGuide(root);
   const patterns = new Set(guide.patterns.map(p => p.entry.split("#")[0]));
   const indexed=scope.mode==="full"?Object.keys(index.files).filter(f=>!scope.paths.has(f)):Object.keys(index.files).filter(file=>{
@@ -334,7 +351,8 @@ export function cachedScope(root:string){
   const knownFiles=Object.keys(index.files);
   const previous=scopes.get(index)?.scope;
   const inventory=previous??listWorkspaceFiles(root,{files:knownFiles,untracked:[]});
-  return {git:false,index,knownFiles,paths:new Set(knownFiles),dirty:[] as string[],tests:inventory.tests,
+  const trace:QueryTrace={checkout:checkoutAtRoot(root),index:indexProvenance(index),partialReasons:["scope-unavailable"]};
+  return {trace,git:false,index,knownFiles,sourceFolders:undefined,paths:new Set(knownFiles),dirty:[] as string[],tests:inventory.tests,
     contracts:inventory.contracts,manifests:inventory.manifests,mode:"full" as const,degraded:true,
     stats:{scanned:0,updated:0,removed:0,durationMs:0,stalePatterns:0}};
 }
@@ -343,9 +361,13 @@ export function syncGraphIndex(root:string,options?:Parameters<typeof discoverSc
   catch(error){
     if(!(error instanceof GitScopeError))throw error;
     const cached=cachedScope(root);
-    if(typeof options==="object" && options.scope)
-      return {...discoverScope(root,{scope:options.scope,inventory:{files:cached.knownFiles,untracked:[]},dirty:[]}),degraded:true};
-    return cached;
+    const checkout=typeof options==="object" ? options.checkout??cached.trace.checkout : cached.trace.checkout;
+    const reason=gitPartialReason(error);
+    if(typeof options==="object" && options.scope){
+      const scoped=discoverScope(root,{scope:options.scope,inventory:{files:cached.knownFiles,untracked:[]},dirty:[],checkout});
+      return {...scoped,trace:mergeTrace(scoped.trace,undefined,reason),degraded:true};
+    }
+    return {...cached,trace:{...cached.trace,checkout,partialReasons:[reason]}};
   }
 }
 

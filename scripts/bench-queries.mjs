@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import {sessionQuery,closeQuerySessions} from "../lib/gentle-graph/query-session.ts";
+import {sessionQueryDetails,closeQuerySessions} from "../lib/gentle-graph/query-session.ts";
 
 const repository=path.resolve(process.argv[2] ?? ".");
 // Keep the object database and its disposable checkouts on the same volume,
@@ -26,9 +26,10 @@ for(const [kind,limit] of [["guide",350],["inspect",800],["impact",1000]]) {
     for(const [phase,budget] of [["cold",limit],["repeat",50]]){
       if(process.env.GENTLE_GRAPH_PROFILE==="1")console.error(JSON.stringify({graphProfile:"benchmark",kind,phase,budget}));
       const start=performance.now();
-      const result=await sessionQuery(query);
+      const reply=await sessionQueryDetails(query);
       const ms=performance.now()-start;
-      console.log(JSON.stringify({kind,phase,ms,budget,chars:result.length,partial:result.startsWith("Partial")}));
+      const {text:result,queueMs,bootMs,workMs,engineMs}=reply;
+      console.log(JSON.stringify({kind,phase,ms,budget,queueMs,bootMs,workMs,engineMs,chars:result.length,partial:result.startsWith("Partial")}));
       if(ms>=budget || result.startsWith("Partial")) failures.push(kind+" "+phase);
       if(!cold)cold=result;else if(cold!==result)failures.push(kind+" inconsistent output");
       if(kind==="guide"){

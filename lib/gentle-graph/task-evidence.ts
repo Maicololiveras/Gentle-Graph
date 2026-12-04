@@ -1,4 +1,5 @@
-import type {GuideSource} from "./types.ts";
+import type {GuideSource,QueryTrace} from "./types.ts";
+import {formatPackedGuide,guideRead,guideTraceReserve,type GuidePublication} from "./format.ts";
 import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
@@ -62,12 +63,17 @@ function legacySources(guide:string):GuideSource[]{
 }
 export function packEvidence(root:string,guide:string|GuideSource[],budget=6000){
   const entries:Entry[]=[],tests:Entry[]=[];
-  for(const {file,symbol,start,end,associatedTest:test} of typeof guide==="string"?legacySources(guide):guide){
+  for(const {file,symbol,start,end,associatedTest:test,testRange} of typeof guide==="string"?legacySources(guide):guide){
     const sha256=fingerprint(root,file);
     if(sha256)entries.push({file,symbol,start,end,role:"source",sha256});
     const testHash=test && fingerprint(root,test);
-    if(test && testHash)(typeof guide==="string"?entries:tests).push({file:test,symbol:"",start:1,end:1,role:"related-test",sha256:testHash});
+    if(test && testHash)(typeof guide==="string"?entries:tests).push({file:test,symbol:testRange?"test":"",
+      start:testRange?.start??1,end:testRange?.end??1,role:"related-test",sha256:testHash});
   }
+  // Reserve the primary exact test before optional source rows. Legacy
+  // string envelopes still retain their original interleaved order.
+  if(typeof guide!=="string" && guide[0]?.testRange && tests[0]?.file===guide[0].associatedTest && entries[0]?.file===guide[0].file)
+    entries.splice(1,0,tests.shift()!);
   entries.push(...tests);
   if(!entries.length)return "";
   let revision:string;
@@ -80,6 +86,39 @@ export function packEvidence(root:string,guide:string|GuideSource[],budget=6000)
   }
   return "";
 }
+export function packGuideEvidence(root:string,text:string,{sources,headerLines}:{sources:GuideSource[];headerLines:number},budget:number){
+  const owner=sources[0];
+  if(!owner)return text;
+  const coordinate=({file,symbol,start,end}:GuideSource)=>`${file} ${symbol} L${start}-${end}`;
+  const hasRow=(row:string,prefix:string)=>row===prefix || row.startsWith(`${prefix} `);
+  const ownerRow=coordinate(owner), read=guideRead(owner);
+  const lines=text.split("\n"), header=lines.slice(0,headerLines), tail=lines.slice(headerLines);
+  if(!header.includes(read))return text;
+  for(;;){
+    const visible=sources.filter(s=>header.some(row=>hasRow(row,coordinate(s))));
+    const block=packEvidence(root,visible,budget-Buffer.byteLength(header.join("\n"))-1);
+    if(block){
+      let bytes=Buffer.byteLength([...header,...tail,block].join("\n"));
+      while(bytes>budget && tail.length)bytes-=1+Buffer.byteLength(tail.pop()!);
+      return [...header,...tail,block].join("\n");
+    }
+    const optional=header.findLastIndex(row=>row!==read && !hasRow(row,ownerRow));
+    if(optional>=0){header.splice(optional,1);continue;}
+    const row=header.findIndex(line=>hasRow(line,ownerRow) && line!==ownerRow);
+    if(row<0)return text;
+    const line=header[row], caller=line.indexOf(" <- ",ownerRow.length);
+    const test=owner.associatedTest ? line.lastIndexOf(` test ${owner.associatedTest}`) : -1;
+    if(caller>=0 && test>caller)header[row]=line.slice(0,caller)+line.slice(test);
+    else header[row]=ownerRow;
+  }
+}
+
+export function packTracedGuideEvidence(root:string,text:string,publication:GuidePublication,trace:QueryTrace,budget:number){
+  const reserved=guideTraceReserve(text,publication,trace);
+  const packed=packGuideEvidence(root,text,publication,Math.max(0,budget-reserved));
+  return formatPackedGuide(text,packed,publication,trace,budget);
+}
+
 export function receiveEvidence(root:string,prompt:string){
   const line=prompt.split("\n").find(s=>s.startsWith(prefix));
   if(!line || line.length>6000)return "";
@@ -92,9 +131,11 @@ export function receiveEvidence(root:string,prompt:string){
           !Number.isSafeInteger(e.start)||!Number.isSafeInteger(e.end)||e.start<1||e.end<e.start||!(/^[a-f0-9]{64}$/).test(e.sha256))continue;
       const hash=fingerprint(root,e.file);
       if(!hash)continue;
-      out.push(hash!==e.sha256 ? "Revalidate "+e.file :
-        e.role==="related-test" ? "Related test candidate "+e.file :
-        "Use read "+e.file+" offset="+e.start+" limit="+(e.end-e.start+1));
+      const range=`${e.file} offset=${e.start} limit=${e.end-e.start+1}`;
+      if(hash!==e.sha256)out.push(`Revalidate ${e.file}`);
+      else if(e.role==="source")out.push(`Use read ${range}`);
+      else if(e.symbol==="test")out.push(`Related test ${range}`);
+      else out.push(`Related test candidate ${e.file}`);
     }
     return out.join("\n");
   }catch{return "";}

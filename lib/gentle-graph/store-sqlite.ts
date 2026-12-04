@@ -1,5 +1,6 @@
 import {createRequire} from "node:module";
 import {SQL_FILE_THRESHOLD} from "./sqlite-backend.ts";
+import {sourceSurfaceRevision} from "./source-surface.ts";
 import fs from "node:fs";
 import path from "node:path";
 import type {DatabaseSync, StatementSync} from "node:sqlite";
@@ -176,8 +177,8 @@ function lazyFile(s:Store,index:GraphIndex,file:string,mtime:number){
   }});
 }
 function parserMtime(row:Record<string,unknown>){
-  // Revisit old component and route nodes even if their source mtime is stable.
-  if(/\.svelte(?:\.[cm]?[jt]s)?$|(?:^|\/)\+(?:page|layout|error|server)(?:\.server)?\.[cm]?[jt]s$/.test(String(row.path)) && !String(row.sha256).startsWith("svelte2:"))return NaN;
+  const revision=sourceSurfaceRevision(String(row.path));
+  if(revision && !String(row.sha256).startsWith(revision))return NaN;
   return Number(row.mtime_ms);
 }
 function revision(s:Store){return Number(s.sql("SELECT coalesce(max(revision),0) AS rev FROM changes").get().rev);}

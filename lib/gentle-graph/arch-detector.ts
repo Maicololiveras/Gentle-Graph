@@ -24,8 +24,20 @@ function readSmall(root: string, file: string) {
   } catch { return ""; }
 }
 
+function foldersForPaths(files: readonly string[]): ReadonlySet<string> {
+  const folders = new Set<string>();
+  let previousFolder = "";
+  for (const file of files) {
+    const end = file.lastIndexOf("/");
+    if (end < 0 || (end === previousFolder.length && file.startsWith(previousFolder))) continue;
+    previousFolder = file.slice(0, end);
+    folders.add(previousFolder);
+  }
+  return folders;
+}
+
 export interface ArchitectureCache {fingerprint?:string; profile?:ArchitectureProfile}
-export function detectArchitecture(root: string, knownFiles: string[], manifests: string[], signals: string[] = [], session?:ArchitectureCache): ArchitectureProfile {
+export function detectArchitecture(root: string, knownFiles: string[], manifests: string[], signals: string[] = [], session?:ArchitectureCache, sourceFolders?:ReadonlySet<string>): ArchitectureProfile {
   const inventory = knownFiles.join("\n");
   const hash = createHash("sha256").update("gentle-profile-v3\0").update(inventory).update("\0" + signals.join("|"));
   const contents = manifests.map(file => {
@@ -43,15 +55,9 @@ export function detectArchitecture(root: string, knownFiles: string[], manifests
   const profile: ArchitectureProfile = { architectures: [], frameworks: [], layers: [], boundaries: [], slices: [], projects: [] };
   const dirs = new Set<string>();
   const slices = new Set<string>();
-  const folders = new Set<string>();
-  let previousFolder = "";
-  for (const file of knownFiles) {
-    const end = file.lastIndexOf("/");
-    if (end < 0 || (end === previousFolder.length && file.startsWith(previousFolder))) continue;
-    previousFolder = file.slice(0, end);
-    folders.add(previousFolder);
-  }
-  for (const folder of folders) {
+  // Only reuse folders classified from this same source inventory. Other
+  // callers (including scoped or degraded guides) derive them from their paths.
+  for (const folder of sourceFolders ?? foldersForPaths(knownFiles)) {
     for (const part of folder.toLowerCase().split(/[/.]/)) dirs.add(part);
     const slice = folder.match(/^(.*?(?:^|\/)(?:features|modules)\/[^/]+)/i);
     if (slice) slices.add(slice[1]);

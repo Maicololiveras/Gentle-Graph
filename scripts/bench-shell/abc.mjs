@@ -1,5 +1,5 @@
 import {provisionProfile} from "./delegated/profile.mjs";
-import {replayGuides,transcriptEvents} from "./guide-replay.mjs";
+import {confirmedEdits,replayGuides,transcriptEvents} from "./guide-replay.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +16,7 @@ import {reportABC} from "./abc-report.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const graphRepo = path.resolve(here, "../..");
-const graphSHA = "1c6dbb521d59a8ed140f8b1159259f3cbabdd813";
+export const graphSHA = "19b599242e80eb370958122159f46c69138914d9";
 const shellSHA = "c9b59eab57a56224c76b99e1caa9bb94cb113dc8";
 const model = process.env.GENTLE_BENCH_MODEL || defaultRoute.model;
 const thinking = process.env.GENTLE_BENCH_THINKING || defaultRoute.thinking;
@@ -254,6 +254,29 @@ export async function runABC(argv){
   }
 }
 
+function verifyIntervals(folder,sessions,events){
+  const dir=path.join(folder,'child-tasks');
+  const parents=fs.existsSync(sessions)?fs.readdirSync(sessions).filter(f=>f.endsWith('.jsonl')):[];
+  if(!fs.existsSync(dir) || parents.length!==1)return null;
+  const sessionId=file=>{
+    if(!fs.existsSync(file))return null;
+    const first=fs.readFileSync(file,'utf8').split('\n',1)[0];
+    const header=first && JSON.parse(first);
+    return header?.type==='session'?header.id:null;
+  };
+  const parent=sessionId(path.join(sessions,parents[0]));
+  if(!parent)return null;
+  return fs.readdirSync(dir).filter(f=>f.endsWith('.json')).map(f=>read(path.join(dir,f)).task)
+    .filter(t=>t?.agent==='gentle-ai-verify' && t.parentSessionId===parent).map(t=>{
+      const {id,startedAt,endedAt}=t;
+      const durationMs=Number.isFinite(startedAt)&&Number.isFinite(endedAt)&&endedAt>=startedAt?endedAt-startedAt:null;
+      const session=t.sessionPath && sessionId(path.join(sessions,'children',path.win32.basename(t.sessionPath)));
+      const calls=durationMs!==null && session ? events.filter(e=>e.session===session && e.phase==='start' && e.time>=startedAt && e.time<=endedAt):[];
+      const count=pred=>calls.length?calls.filter(pred).length:null;
+      return {id,startedAt,endedAt,durationMs,guardCalls:count(e=>e.tool==='graph_guard_diff'),reads:count(e=>e.tool==='read'),searches:count(e=>e.searchKey || ['grep','rg','find'].includes(e.tool))};
+    });
+}
+
 export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retained,inherited=process.env},runSession){
   const {cwd,env,folder,arm}=e;
   const transportKeys=["NODE_EXTRA_CA_CERTS","NODE_USE_SYSTEM_CA","NODE_USE_ENV_PROXY","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"];
@@ -301,7 +324,13 @@ export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retain
     graphUsed:Object.keys(tools).some(arm==="B"?isCG:isGG),setupMs:e.setupMs,codegraphBefore:e.initialized,codegraphAfter:initializedAfter,
     models:[...metric.models],thinking:state?.thinking};
   const navigation=path.join(folder,"navigation.jsonl");
-  row.guideReplay=replayGuides(fs.existsSync(navigation)?fs.readFileSync(navigation,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):transcriptEvents(e.sessions),start);
+  const nav=fs.existsSync(navigation)?fs.readFileSync(navigation,"utf8").trim().split(/\r?\n/).filter(Boolean).map(JSON.parse):transcriptEvents(e.sessions);
+  const verified=confirmedEdits(nav);
+  const confirmed=nav.filter(v=>v.phase==='start' && v.tool==='edit' && verified.has(v.session+'/'+v.id) && Number.isFinite(v.time));
+  row.firstVerifiedEditMs=confirmed.length?Math.min(...confirmed.map(v=>v.time))-start:null;
+  row.postEditMs=row.firstEditMs===null?null:elapsedMs-row.firstEditMs;
+  row.guideReplay=replayGuides(nav,start,verified);
+  if(profile==='delegated')row.verifyIntervals=verifyIntervals(folder,e.sessions,nav);
   row.valid=false;
   manifest.rows.push(row);
   save(path.join(folder,"results.json"),row);
