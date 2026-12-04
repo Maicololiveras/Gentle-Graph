@@ -83,3 +83,39 @@ Stock FTS adds one correctly retrieved file without changing overall hits. RRF r
 - HTTP intents use an explicit verb and a complete literal route to rank supported Express declarations and C# attributes before the shortlist. Route evidence names the source line, not an inferred client-to-handler binding. Dynamic paths and unresolved mount prefixes are not evidence.
 - Open intents can promote a call chain within the first 15 candidates. Imports can corroborate a statically identifiable invocation but do not count as calls; an ambiguous call contributes nothing.
 - Technical Spanish prose can add bounded English shadow tokens, below a literal match. Exact identifiers keep the original ranking lane; the SQLite query still uses the original intent.
+
+## Before and after Phase 2
+
+Engine inputs: before `049fa715ffaaf746278a6ca62ebe2b7a06fe55b3` (equivalent to `ece28e8`), after `85f773d415ca4ccdfa03c28028b9a781135d210c`. Windows x64, Node `v24.13.1`; same frozen cases, fixture commit and 548-path inventory. Each run verified 548 file rows and 548 FTS rows. The restored snapshot is identical across warm queries **within** each run; its digest can differ between runs. See the reproduction commands above.
+
+Cells are macro-averaged `Recall@15 / Hit@1 / Hit@3`, all in percent. SQLite below is the shipping ranker, not an RRF or no-FTS probe.
+
+| Group | Cases | JSON cold: before → after | Persisted SQLite: before → after |
+|---|---:|---|---|
+| All | 38 | 78.95 / 42.11 / 65.79 → **94.74 / 94.74 / 94.74** | 81.58 / 42.11 / 65.79 → **92.11 / 92.11 / 92.11** |
+| ES | 19 | 68.42 / 21.05 / 42.11 → 100 / 100 / 100 | 73.68 / 21.05 / 42.11 → 94.74 / 94.74 / 94.74 |
+| EN | 19 | 89.47 / 63.16 / 89.47 → 89.47 / 89.47 / 89.47 | 89.47 / 63.16 / 89.47 → 89.47 / 89.47 / 89.47 |
+| Open | 8 | 25 / 25 / 25 → 75 / 75 / 75 | 37.50 / 25 / 25 → 62.50 / 62.50 / 62.50 |
+| Exact name | 6 | 100 / 100 / 100 → 100 / 100 / 100 | 100 / 100 / 100 → 100 / 100 / 100 |
+| Semantic gap | 4 | 50 / 50 / 50 → 100 / 100 / 100 | 50 / 50 / 50 → 100 / 100 / 100 |
+| Express HTTP | 10 | 100 / 30 / 80 → 100 / 100 / 100 | 100 / 30 / 80 → 100 / 100 / 100 |
+| C# HTTP | 10 | 100 / 30 / 70 → 100 / 100 / 100 | 100 / 30 / 70 → 100 / 100 / 100 |
+| Open, ES | 4 | 0 / 0 / 0 → 100 / 100 / 100 | 25 / 0 / 0 → 75 / 75 / 75 |
+| Open, EN | 4 | 50 / 50 / 50 → 50 / 50 / 50 | 50 / 50 / 50 → 50 / 50 / 50 |
+| Exact name, ES | 3 | 100 / 100 / 100 → 100 / 100 / 100 | 100 / 100 / 100 → 100 / 100 / 100 |
+| Exact name, EN | 3 | 100 / 100 / 100 → 100 / 100 / 100 | 100 / 100 / 100 → 100 / 100 / 100 |
+| Semantic gap, ES | 2 | 0 / 0 / 0 → 100 / 100 / 100 | 0 / 0 / 0 → 100 / 100 / 100 |
+| Semantic gap, EN | 2 | 100 / 100 / 100 → 100 / 100 / 100 | 100 / 100 / 100 → 100 / 100 / 100 |
+| Express HTTP, ES | 5 | 100 / 20 / 60 → 100 / 100 / 100 | 100 / 20 / 60 → 100 / 100 / 100 |
+| Express HTTP, EN | 5 | 100 / 40 / 100 → 100 / 100 / 100 | 100 / 40 / 100 → 100 / 100 / 100 |
+| C# HTTP, ES | 5 | 100 / 0 / 40 → 100 / 100 / 100 | 100 / 0 / 40 → 100 / 100 / 100 |
+| C# HTTP, EN | 5 | 100 / 60 / 100 → 100 / 100 / 100 | 100 / 60 / 100 → 100 / 100 / 100 |
+
+All 20 HTTP queries now rank the relevant file first in both modes. All six exact-name controls retain 100 / 100 / 100. The two English open misses remain; `parcel-dimensions-es` is recovered in cold JSON but still misses with persisted SQLite. No case loses one of these metrics relative to its own mode's baseline. The combined experiment does not isolate the contribution of each new signal.
+
+### Local verification
+
+- `pnpm typecheck`: passed. `pnpm test`: 272/272. `node --test tests/bench-abc.test.mjs`: 34/34 offline. Owner replays: 13/13 and byte-identical rendered output plus the first three read coordinates against the base.
+- `node scripts/bench-jit.mjs 30000 --check`: passed. Cold Guide median **129.27 ms**, p95 **141.55 ms** (<150); architecture p95 **10.99 ms** (<15); Python p95 **0.0507 ms/file** (<2). The earlier unpaired stock run failed the Guide and architecture gates (207.37 and 24.68 ms p95).
+- Eight alternating stock-child pairs on the same 30,000-file fixture gave Guide median **122.93 → 124.28 ms**, p95 **126.67 → 133.42 ms**. Median paired delta **+3.65 ms** (candidate faster in 2/8). Both pass locally; the samples do not establish zero overhead or hosted stability.
+- Hosted checks and any new paid A/B agent comparison are pending; the offline ABC tests do not substitute for either.
