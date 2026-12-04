@@ -11,10 +11,83 @@ const STOP_WORDS = new Set([
   "get", "set", "run", "has", "find", "locate", "exact", "only", "test", "tests"
 ]);
 
+const TECHNICAL_PHRASES = new Map<string, readonly string[]>([
+  ["sin actividad", ["dormant"]],
+  ["lista de espera", ["waitlist"]],
+  ["cadena de frio", ["cold", "chain"]],
+  ["envio refrigerado", ["cold", "chain"]],
+  ["peso dimensional", ["dimensional", "volumetric", "weight"]],
+  ["peso volumetrico", ["volumetric", "weight"]],
+  ["peso facturable", ["billable", "weight"]],
+]);
+
+const TECHNICAL_WORDS = new Map(Object.entries({
+  emitir: "issue", emite: "issue", emision: "issue",
+  comprobante: "receipt", comprobantes: "receipt", recibo: "receipt", recibos: "receipt",
+  autorizar: "authorize", autorizacion: "authorize", factura: "invoice", facturas: "invoice",
+  pago: "payment", pagos: "payment", cobro: "payment", cobros: "payment",
+  liquidado: "settled", liquidada: "settled", liquidados: "settled", liquidadas: "settled",
+  depurar: "purge", depuran: "purge", purgar: "purge",
+  inactivo: "dormant", inactiva: "dormant", inactivos: "dormant", inactivas: "dormant",
+  ficha: "profile", fichas: "profile", perfil: "profile", perfiles: "profile",
+  contrato: "contract", contratos: "contract",
+  apartado: "hold", apartados: "hold", retencion: "hold", retenciones: "hold",
+  reserva: "reservation", reservas: "reservation", inventario: "inventory", inventarios: "inventory",
+  turno: "slot", turnos: "slot", cita: "appointment", citas: "appointment", vacante: "vacancy",
+  temperatura: "temperature", temperaturas: "temperature",
+  paquete: "parcel", paquetes: "parcel", dimensiones: "dimensional", peso: "weight",
+}));
+
+const MAX_SECONDARY_WORDS = 64;
+const MAX_SECONDARY_TOKENS = 8;
+
+function secondaryIntentTokens(text: string, primary: string[]): string[] {
+  const words: { word: string; adjacent: boolean }[] = [];
+  let end = 0;
+  // Unlike the primary tokenizer, do not split code-shaped words into aliases.
+  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}_$]+(?:-[\p{L}\p{M}\p{N}_$]+)*/gu)) {
+    const literal = match[0];
+    const word = /^\p{L}[\p{Ll}\p{M}]*$/u.test(literal)
+      ? literal.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      : "";
+    words.push({ word, adjacent: /^\s+$/.test(text.slice(end, match.index)) });
+    end = match.index + literal.length;
+    if (words.length === MAX_SECONDARY_WORDS) break;
+  }
+  // A bare word may be an exact symbol, including one spelled in Spanish.
+  if (words.length < 2) return [];
+
+  const secondary: string[] = [];
+  const seen = new Set(primary);
+  const add = (token: string) => {
+    if (secondary.length === MAX_SECONDARY_TOKENS || seen.has(token)) return;
+    seen.add(token);
+    secondary.push(token);
+  };
+
+  // Match phrases before isolated words; don't join across punctuation.
+  for (const [i, { word }] of words.entries()) {
+    const next = words[i + 1], last = words[i + 2];
+    if (!word || !next?.adjacent || !next.word) continue;
+    const pair = `${word} ${next.word}`;
+    const phrase = (last?.adjacent && TECHNICAL_PHRASES.get(`${pair} ${last.word}`))
+      || TECHNICAL_PHRASES.get(pair);
+    phrase?.forEach(add);
+  }
+  for (const { word } of words) {
+    const alias = TECHNICAL_WORDS.get(word);
+    if (alias) add(alias);
+  }
+  return secondary;
+}
+
 /**
  * Tokeniza texto natural e identificadores camelCase / snake_case / kebab-case.
+ * Con secondary: true, devuelve además evidencia léxica ES→EN separada.
  */
-export function tokenizeIntent(text: string): string[] {
+export function tokenizeIntent(text: string): string[];
+export function tokenizeIntent(text: string, options: { secondary: true }): { primary: string[]; secondary: string[] };
+export function tokenizeIntent(text: string, options?: { secondary: true }): string[] | { primary: string[]; secondary: string[] } {
   const expanded = text.replace(/([a-z])([A-Z])/g, "$1 $2");
   const raw = expanded
     .toLowerCase()
@@ -23,7 +96,8 @@ export function tokenizeIntent(text: string): string[] {
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
   const aliases: Record<string, string> = { pantalla: "view", vista: "view", comando: "command", ordenes: "order", servicio: "service" };
-  return [...new Set(raw.flatMap(word => aliases[word] ? [word, aliases[word]] : [word]))];
+  const primary = [...new Set(raw.flatMap(word => aliases[word] ? [word, aliases[word]] : [word]))];
+  return options?.secondary ? { primary, secondary: secondaryIntentTokens(text, primary) } : primary;
 }
 
 export const isFixturePath = (file:string) => /(?:^|[\s\/\\])fixtures[\/\\]|\.fixture\.json\b|\.snap\b/i.test(file);
