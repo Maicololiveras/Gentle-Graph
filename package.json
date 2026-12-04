@@ -1,5 +1,6 @@
 {
   "name": "gentle-graph",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Grafo de código y guía de reutilización para los agentes de Gentle Shell.",
