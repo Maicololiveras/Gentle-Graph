@@ -145,6 +145,8 @@ function classifyFiles(root:string,tracked:Inventory|null){
   const files: string[] = [], manifests: string[] = [], contracts: string[] = [], tests: string[] = [];
   const aliasConfigs:string[]=[];
   const folders = new Set<string>([""]);
+  const sourceFolders = new Set<string>();
+  let lastSourceFolder = "";
   // Git emits adjacent files from the same directory. Reuse its exclusion decision.
   const nuget=new Map<string,boolean>();
   let folder = "", skipFolder = false, contractFolder = false;
@@ -172,15 +174,20 @@ function classifyFiles(root:string,tracked:Inventory|null){
       if (file.indexOf(".", slash + 1) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) continue;
       if (isCSharp && !isIndexableFile(file)) continue;
       files.push(file);
+      // Unlike the TTL's folder set, architecture sees only accepted sources.
+      if (folder && folder !== lastSourceFolder) {
+        sourceFolders.add(folder.slice(0, -1));
+        lastSourceFolder = folder;
+      }
       if (file.includes(".svelte") ? isTestFile(file) : adapter.test?.test(file)) tests.push(file);
       if (file.endsWith("build.gradle.kts") || file.endsWith("Package.swift")) manifests.push(file);
     } else if (isManifest(file)) manifests.push(file);
     if (contractFolder && isContract(file)) contracts.push(file);
   }
-  return { aliasConfigs, knownFiles: files, tests, manifests, contracts, folders, git: tracked !== null, untracked: tracked?.untracked };
+  return { aliasConfigs, knownFiles: files, tests, manifests, contracts, folders, sourceFolders, git: tracked !== null, untracked: tracked?.untracked };
 }
 
-type Scope = { git:boolean; tests: string[]; manifests: string[]; contracts: string[]; knownFiles: string[]; paths: Set<string>; mode: "full" | "jit"; dirty: string[] };
+type Scope = { git:boolean; tests: string[]; manifests: string[]; contracts: string[]; knownFiles: string[]; sourceFolders?: ReadonlySet<string>; paths: Set<string>; mode: "full" | "jit"; dirty: string[] };
 type CachedScope = { scope: Scope; time: number; discoveredAt: number; folders: Set<string>; stalePatterns: number };
 const scopes = new WeakMap<GraphIndex, CachedScope>();
 
@@ -295,7 +302,7 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
   const discoveredAt = Date.now();
   const provided = typeof options === "object" ? options.inventory : undefined;
   const inventory = provided === undefined ? (force ? gitInventory(root) : gitWorkspaceInventory(root)) : provided;
-  const { aliasConfigs, knownFiles, tests, git, contracts, manifests, folders, untracked } = listWorkspaceFiles(root, inventory);
+  const { aliasConfigs, knownFiles, tests, git, contracts, manifests, folders, sourceFolders, untracked } = listWorkspaceFiles(root, inventory);
   const revision=refreshAliases(root,aliasConfigs);
   if(aliasRevisions.get(index)!==revision){invalidateLookup(index);aliasRevisions.set(index,revision);}
   if(requested){
@@ -305,11 +312,11 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
     const local:GraphIndex={version:index.version,projectRoot:root,updatedAt:"",files:Object.create(null)};
     const {stats}=indexSpecificFiles(root,knownFiles.filter(inside),{index:local,paths:new Set(knownFiles),preview:typeof options==="object"&&options.guidePreview,followImports:1,deferSave:new Set()});
     const paths=new Set(Object.keys(local.files));
-    return {git,index:local,paths,knownFiles:[...paths],tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
+    return {git,index:local,paths,knownFiles:[...paths],sourceFolders:undefined,tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
       manifests:manifests.filter(inside),dirty:[],mode:"full" as const,stats};
   }
   const dirty = git && !force && knownFiles.length > 500 ? ((typeof options==="object" ? options.dirty : undefined) ?? inventory?.dirty ?? gitDirtyFilesSync(root, untracked)) : null;
-  const scope: Scope = { git, knownFiles, tests, manifests, contracts, paths: new Set(knownFiles), mode: dirty === null ? "full" : "jit", dirty: dirty ?? [] };
+  const scope: Scope = { git, knownFiles, tests, manifests, contracts, sourceFolders, paths: new Set(knownFiles), mode: dirty === null ? "full" : "jit", dirty: dirty ?? [] };
   const guide = loadArchGuide(root);
   const patterns = new Set(guide.patterns.map(p => p.entry.split("#")[0]));
   const indexed=scope.mode==="full"?Object.keys(index.files).filter(f=>!scope.paths.has(f)):Object.keys(index.files).filter(file=>{
@@ -334,7 +341,7 @@ export function cachedScope(root:string){
   const knownFiles=Object.keys(index.files);
   const previous=scopes.get(index)?.scope;
   const inventory=previous??listWorkspaceFiles(root,{files:knownFiles,untracked:[]});
-  return {git:false,index,knownFiles,paths:new Set(knownFiles),dirty:[] as string[],tests:inventory.tests,
+  return {git:false,index,knownFiles,sourceFolders:undefined,paths:new Set(knownFiles),dirty:[] as string[],tests:inventory.tests,
     contracts:inventory.contracts,manifests:inventory.manifests,mode:"full" as const,degraded:true,
     stats:{scanned:0,updated:0,removed:0,durationMs:0,stalePatterns:0}};
 }

@@ -139,7 +139,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       if (symbol.contracts?.some(c => /^(?:IRequestHandler|INotificationHandler)$/.test(c))) signals.add("CQRS");
     }
   }
-  const profile = detectArchitecture(resolved, scope.knownFiles, scope.manifests, [...signals].sort(),profileCache);
+  const profile = detectArchitecture(resolved, scope.knownFiles, scope.manifests, [...signals].sort(), profileCache, scope.sourceFolders);
   const labels = profile.architectures.join(" + ");
   if (labels || profile.frameworks.length) {
     guide.architecture = [labels, profile.frameworks.length ? "(" + profile.frameworks.join(", ") + ")" : ""].filter(Boolean).join(" ");
