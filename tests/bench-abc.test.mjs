@@ -532,7 +532,7 @@ test("delegated archives child evidence and persists the measured arm",async t=>
   git("-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture");
   const manifest={out:root,orders:["ABC"],profile:"delegated",rows:[]};
   const env={...process.env,PI_CODING_AGENT_DIR:agent};
-  const arm={r:1,arm:"A",cwd,folder,sessions,env,cgDir:path.join(cwd,".codegraph")};
+  const arm={r:1,arm:"C",cwd,folder,sessions,env,cgDir:path.join(cwd,".codegraph")};
   const readJSON=file=>JSON.parse(fs.readFileSync(file,"utf8"));
   const proxy={NODE_USE_ENV_PROXY:"1",HTTP_PROXY:"http://proxy.test:8080",HTTPS_PROXY:"http://proxy.test:8443",NO_PROXY:"localhost"};
   const inherited={node_extra_ca_certs:"fixture-ca.pem",node_use_system_ca:"1",NODE_OPTIONS:"fixture-hook",...proxy};
@@ -554,15 +554,31 @@ test("delegated archives child evidence and persists the measured arm",async t=>
     const transcript=tokens=>JSON.stringify({message:{role:"assistant",provider:"openai-codex",
       model:"gpt-6.2-sol",usage:{totalTokens:tokens}}})+"\n";
     fs.writeFileSync(path.join(child,"sessions","worker.jsonl"),transcript(7));
-    fs.writeFileSync(path.join(sessions,"parent.jsonl"),transcript(11));
+    fs.writeFileSync(path.join(sessions,"parent.jsonl"),JSON.stringify({type:'session',id:'parent'})+'\n'+transcript(11));
+    const at=Date.now();
+    fs.writeFileSync(path.join(child,'tasks','verify.json'),JSON.stringify({task:{id:'v',parentSessionId:'parent',agent:'gentle-ai-verify',startedAt:at,endedAt:at+5,sessionPath:'/isolated/verify.jsonl'}}));
+    fs.writeFileSync(path.join(child,'sessions','verify.jsonl'),JSON.stringify({type:'session',id:'verify'}));
+    const nav=[{time:at-2,phase:'end',session:'parent',id:'g',tool:'graph_guide'},
+      {time:at-1,phase:'start',session:'parent',id:'failed',tool:'edit'},
+      {time:at,phase:'end',session:'parent',id:'failed',tool:'edit',error:true},
+      {time:at,phase:'start',session:'parent',id:'ok',tool:'edit'},
+      {time:at+1,phase:'end',session:'parent',id:'ok',tool:'edit',error:false},
+      ...['graph_guard_diff','read','grep'].map((tool,i)=>({time:at+i,session:'verify',tool,phase:'start',id:tool})),
+      {time:at,phase:'start',session:'parent',id:'other',tool:'read'}];
+    fs.writeFileSync(path.join(folder,'navigation.jsonl'),nav.map(e=>JSON.stringify(e)).join('\n'));
+    fs.writeFileSync(path.join(folder,'calls.jsonl'),nav.filter(e=>e.phase==='start').map(e=>JSON.stringify(e)).join('\n'));
     fs.writeFileSync(path.join(folder,"active-tools.json"),JSON.stringify({model:"openai-codex/gpt-6.2-sol",
-      thinking:"high",active:["gentle_task"],registered:["gentle_task"]}));
+      thinking:"high",active:["gentle_task","graph_guide"],registered:["gentle_task","graph_guide","graph_inspect","graph_impact","graph_register_pattern"]}));
     fs.writeFileSync(path.join(cwd,"source.txt"),"after\n");
     return 0;
   });
   assert.deepEqual(readJSON(path.join(folder,"child-tasks","worker.json")),{role:"worker"});
   const row=readJSON(path.join(folder,"results.json"));
   assert.equal(row.valid,true);
+  assert.equal(row.firstVerifiedEditMs,row.firstEditMs+1);
+  assert.equal(row.guideReplay[0].firstVerifiedEditMs,row.firstVerifiedEditMs);
+  assert.equal(row.postEditMs,row.elapsedMs-row.firstEditMs);
+  assert.deepEqual(row.verifyIntervals.map(v=>[v.id,v.durationMs,v.guardCalls,v.reads,v.searches]),[['v',5,1,1,1]]);
   assert.equal(row.turns,2);
   assert.equal(row.tokens,18);
   assert.ok(row.patchBytes>0);
@@ -621,4 +637,9 @@ test("only delegated overrides the parent orchestrator mode in every arm",async(
     assert.deepEqual(parentEnvironment("delegated",base),{...base,GENTLE_PI_ORCHESTRATOR_MODE:"full-delegation"});
     for(const profile of ["default","multilayer"])assert.deepEqual(parentEnvironment(profile,base),base);
   }
+});
+
+test("arm C pins the merged retrieval engine",async()=>{
+ const {graphSHA}=await import('../scripts/bench-shell/abc.mjs');
+ assert.equal(graphSHA,'19b599242e80eb370958122159f46c69138914d9');
 });

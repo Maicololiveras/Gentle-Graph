@@ -1,4 +1,4 @@
-import {ranges,searchKey} from "./guide-replay.mjs";
+import {publishedGuide,searchKey} from "./guide-replay.mjs";
 import {waitForLoadout,isNativeCodeGraph} from "./abc-loadout.mjs";
 import {daemonObservationFile,observeDaemon} from "./abc-codegraph.mjs";
 import fs from "node:fs";
@@ -46,9 +46,9 @@ export default function capture(pi) {
     save("active-tools.json",await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM));
   });
   pi.on("tool_execution_end",(e,ctx)=>{
-    if(e.toolName==="graph_guide")fs.appendFileSync(path.join(dir,"navigation.jsonl"),JSON.stringify({
+    if(e.toolName==="graph_guide" || e.toolName==="edit")fs.appendFileSync(path.join(dir,"navigation.jsonl"),JSON.stringify({
       phase:"end",time:Date.now(),session:ctx.sessionManager.getSessionId(),tool:e.toolName,id:e.toolCallId,error:e.isError,
-      ranges:ranges(e.result?.content?.find(c=>c.type==="text")?.text)})+"\n");
+      ...(e.toolName==='graph_guide' && publishedGuide(e.result?.content?.find(c=>c.type==="text")?.text))})+"\n");
     if(isNativeCodeGraph(e.toolName) && e.isError===false)
       fs.appendFileSync(path.join(dir,"codegraph-success.jsonl"),JSON.stringify({id:e.toolCallId,tool:e.toolName,success:true})+"\n");
   });
