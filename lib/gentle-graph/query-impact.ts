@@ -6,7 +6,8 @@ import { queryLookup,loadArchGuide,symbolNames } from "./store.ts";
 import { isTestFile } from "./languages/registry.ts";
 import { indexSpecificFiles,syncGraphIndex,syncSymbolIndex,cachedScope } from "./indexer.ts";
 import fs from "node:fs";
-import {componentMatches,bindingMatches,searchFrontier,runSync,type QuerySteps} from "./query-shared.ts";
+import {componentMatches,bindingMatches,searchFrontier,runSync,queryCoverage,failedGitScope,type QueryScope,type QuerySteps} from "./query-shared.ts";
+import {callRelationships,callable} from "./relationship-evidence.ts";
 import type {CodeSymbol,ImpactResult,SymbolRef} from "./types.ts";
 /**
  * @gentle-domain graph
@@ -16,11 +17,14 @@ export function graphImpact(target:string, options:{projectRoot?: string; scope?
   const root=path.resolve(options.projectRoot??process.cwd());
   const deadline=performance.now()+Math.min(1500,Math.max(0,options.budgetMs??1500));
   try{return runSync(root,impactSteps(target,options,root,options.scope?syncGraphIndex(root,{scope:options.scope}):syncSymbolIndex(root),deadline),deadline);}
-  catch(error){if(!(error instanceof GitScopeError))throw error;return runSync(root,impactSteps(target,options,root,cachedScope(root),deadline),deadline);}
+  catch(error){if(!(error instanceof GitScopeError))throw error;
+    return runSync(root,impactSteps(target,options,root,failedGitScope(cachedScope(root),error),deadline),deadline);
+  }
 }
-export function* impactSteps(target:string, options:{projectRoot?: string; scope?:string; budgetMs?:number},resolved:string,scope:ReturnType<typeof syncGraphIndex>, deadline:number,checkpoint?:(partial:ImpactResult)=>void):QuerySteps<ImpactResult> {
+export function* impactSteps(target:string, options:{projectRoot?: string; scope?:string; budgetMs?:number},resolved:string,scope:QueryScope, deadline:number,checkpoint?:(partial:ImpactResult)=>void):QuerySteps<ImpactResult> {
   const { index } = scope;
-  const search = searchFrontier(resolved, scope,deadline);
+  const coverage = queryCoverage(scope);
+  const search = searchFrontier(resolved, scope,coverage,deadline);
   const isFile = scope.paths.has(target);
   if (scope.mode === "jit" && isFile) indexSpecificFiles(resolved, [target], { index:scope.index, paths: scope.paths, followImports: 1 });
   const owner=target.includes("#")?target.slice(0,target.lastIndexOf("#")):undefined;
@@ -30,15 +34,15 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
     if(owner && scope.paths.has(owner)){
       indexSpecificFiles(resolved,[owner],{index:scope.index,paths:scope.paths,deadline});
     } else {
-      initialHits=yield [term];
-      if(!initialHits && scope.git)scope.degraded=true;
-      if(initialHits)indexSpecificFiles(resolved,possibleModuleDefinitions(resolved,initialHits,term),{index:scope.index,paths:scope.paths,deadline});
+      initialHits=coverage.rows(yield [term],scope.git);
+      if(initialHits)indexSpecificFiles(resolved,possibleModuleDefinitions(resolved,initialHits,term,coverage),{index:scope.index,paths:scope.paths,deadline});
     }
   }
   function identifyRoots(){
     const lookup=queryLookup(index);
     const exact=lookup.symbolById.get(target);
-    return exact?[exact]:isFile?index.files[target]?.symbols??[]:lookup.symbolByName.get(target)??[];
+    if(exact)return [exact];
+    return isFile ? index.files[target]?.symbols??[] : lookup.symbolByName.get(target)??[];
   }
   function moduleRoots(symbols:CodeSymbol[]){
     return symbols.length>0 && symbols.every(s=>jsModule(s.file)
@@ -61,7 +65,7 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
     return live.get(file)!;
   }
   const alternatives = isFile ? [] : (queryLookup(index).symbolByName.get(target) ?? []).filter(s => s.kind === "property" && exists(s.file));
-  if (alternatives.length > 1) return { target, alternatives: alternatives.map(s => s.id),
+  if (alternatives.length > 1) return { target, trace:coverage.trace(), alternatives: alternatives.map(s => s.id),
     directCallers: [], transitiveCallers: [], affectedFiles: [], relatedTests: [], affectedPatterns: [] };
   const guide = loadArchGuide(resolved);
   const expandedScopes=new Set<string>();
@@ -92,9 +96,9 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
       case "file":return false;
       case "package":return caller.file.endsWith(".go") && path.posix.dirname(source.file)===path.posix.dirname(caller.file) && goPackage(source.file)===goPackage(caller.file);
       case "partial-type":{
-        if(caller.file+".cs"===source.file && caller.file.endsWith(".xaml"))return true;
+        if(`${caller.file}.cs`===source.file && caller.file.endsWith(".xaml"))return true;
         const owner=source.name.split(".")[0];
-        return caller.file.endsWith(".cs") && caller.name.startsWith(owner+".")
+        return caller.file.endsWith(".cs") && caller.name.startsWith(`${owner}.`)
           && index.files[caller.file]?.namespace===index.files[source.file]?.namespace
           && index.files[caller.file]?.symbols.some(s=>s.name===owner && /\bpartial\b/.test(s.signature));
       }
@@ -130,6 +134,7 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
       frontier = [...next];
     }
 
+    if (frontier.length && performance.now()>=deadline) coverage.mark("deadline");
     const origins = new Set(roots.map(s => s.file));
     if (Object.hasOwn(index.files, target)) origins.add(target);
     const dependentFiles = new Set([...directCallers, ...transitiveCallers].flatMap(c => c.file ? [c.file] : []));
@@ -146,10 +151,13 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
 
     return { origins, affectedFiles, directCallers, transitiveCallers, contracts: roots.flatMap(s => s.contracts ?? []) };
   }
-  const projected = scoped && scope.mode==="jit" ? yield moduleProjection : null;
+  const projected = scoped && scope.mode==="jit" ? coverage.rows(yield moduleProjection) : null;
   const modular=scoped && (scope.mode==="full" || projected!==null);
-  let closure = modular ? yield* moduleImpact(resolved,scope,initial,projected,deadline) : traverse();
-  if(checkpoint) checkpoint({target,...closure,partial:true,relatedTests:closure.affectedFiles.filter(isTestFile),affectedPatterns:[]});
+  const modules = modular ? yield* moduleImpact(resolved,scope,initial,projected,deadline,coverage) : undefined;
+  let closure = modules ?? traverse();
+  if(checkpoint) checkpoint({target,trace:coverage.trace(),directCallers:closure.directCallers,
+    transitiveCallers:closure.transitiveCallers,affectedFiles:closure.affectedFiles,partial:true,
+    relatedTests:closure.affectedFiles.filter(isTestFile),affectedPatterns:[]});
   while (!modular && scope.mode === "jit" && performance.now()<deadline) {
     const terms:string[]=[];
     const localFiles=new Set<string>();
@@ -180,7 +188,16 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
     if (!(yield* search(terms,paths)) && !localFiles.size) break;
     closure = traverse();
   }
+  if (!modular && scope.mode === "jit" && performance.now() >= deadline) coverage.mark("deadline");
   const { origins, affectedFiles, directCallers, transitiveCallers } = closure;
+  const relationshipRoots = (modular?initial:identifyRoots()).filter(s=>exists(s.file));
+  const namespaces = new Set(relationshipRoots.flatMap(s => callable(s) && s.file.endsWith(".cs") && index.files[s.file]?.namespace ? [index.files[s.file].namespace] : []));
+  if (namespaces.size) yield* search(namespaces);
+  const relationships = callRelationships(index, scope.paths, relationshipRoots, Infinity, deadline,
+    coverage, (callee,caller)=>inScope(callee,caller)&&exists(caller.file), modules?.moduleCallers, modules?.affectedFiles);
+  if(isFile && !relationships.context.length && !relationships.paths.length){
+    for(const file of affectedFiles)relationships.context.push({kind:"file-level",file});
+  }
   // .Tests projects can contain helpers, GlobalUsings and build metadata.
   const testSource = (file: string) => isTestFile(file) && (!file.toLowerCase().endsWith(".cs")
     || /Tests?\.cs$/i.test(file)
@@ -201,7 +218,11 @@ export function* impactSteps(target:string, options:{projectRoot?: string; scope
   return {
     target,
     coChanged: origins.size===1 && performance.now()+25<deadline ? coChanged(resolved,[...origins][0],options.scope) : undefined,
-    ...(scope.degraded || performance.now()>=deadline?{partial:true}:{}),
+    // The legacy text flags interrupted analysis. Detailed output also
+    // reports deterministic limits that existed before traceability.
+    ...(scope.degraded || performance.now()>=deadline ? {partial:true}:{}),
+    trace:coverage.trace(),
+    relationships,
     directCallers,
     transitiveCallers,
     affectedFiles,

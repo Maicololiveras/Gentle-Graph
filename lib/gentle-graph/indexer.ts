@@ -11,6 +11,8 @@ import { languageForExtension, isTestFile, isIndexableFile, parseSourceFile, res
 import { patchLookup, loadArchGuide, loadGraphIndex, updateArchGuide, saveGraphIndex } from "./store.ts";
 import type { ArchGuideStore, FileNode, GraphIndex, SyncStats } from "./types.ts";
 
+import {sourceSurfaceRevision} from "./source-surface.ts";
+
 export const SYNC_TTL_MS = 2000;
 const profileIndex = process.env.GENTLE_GRAPH_PROFILE === "1" && workerData?.kind === "inspect";
 const MAX_SOURCE_BYTES = 256 * 1024;
@@ -232,7 +234,7 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
     const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > MAX_SOURCE_BYTES) return;
     const preview = options.preview && !options.fullParseFiles?.has(file);
-    const surfaceRevision = /\.svelte(?:\.[cm]?[jt]s)?$|(?:^|\/)\+(?:page|layout|error|server)(?:\.server)?\.[cm]?[jt]s$/.test(file) ? "svelte2:" : "";
+    const surfaceRevision = sourceSurfaceRevision(file);
     const reusable = cached && cached.sha256.startsWith(surfaceRevision) && (!cached.preview || preview);
     if (reusable && cached.mtimeMs === stat.mtimeMs) return cached;
     const content = fs.readFileSync(abs, "utf8");

@@ -21,7 +21,7 @@ export const csharp: LanguageAdapter = {
   id: "csharp", extensions: [".cs"],
   isTestFile: f => /Tests?\.cs$|(?:^|\/)[^/]*\.Tests\//i.test(f),
   parse(_root, file, content) {
-    const { clean, result, add } = sourceFile(file, content, "csharp");
+    const { clean, lines, result, add } = sourceFile(file, content, "csharp");
     let owner = "", endOwner = -1, endMember = -1;
     let attributes = "";
     clean.forEach((line, i) => {
@@ -97,7 +97,31 @@ export const csharp: LanguageAdapter = {
       }
     }
     const testFile = csharp.isTestFile(file);
+    // The general lexer is not a C# compiler. Publish sites only from ordinary,
+    // single-line statement bodies (not directives, raw/interpolated strings,
+    // declarations, method groups, bindings, or constructor dependency hints).
+    const lexicalSites = !/^\s*#/m.test(code) && !/"""|\$@?"|@\$"/.test(content);
+    const statement = /^\s*(?:return\s+)?(?:await\s+)?(?:(global::(?:\w+\.)+|\w+(?:\?\.|\.))\s*)?(\w+)\s*\(([^;]*)\)\s*;\s*$/;
     for (const method of result.symbols.filter(s => s.kind === "method")) {
+      if (lexicalSites) {
+        const start = method.line - 1;
+        let opened = false, depth = 0;
+        for (let n = start; n < method.endLine; n++) {
+          const line = clean[n];
+          if (!opened && line.includes("{")) opened = true;
+          // Only at the method body's own lexical depth, not inside a local function.
+          const call = depth === 1 ? line.match(statement) : null;
+          if (call && method.calls.includes(call[2])) {
+            const receiver = call[1];
+            const noArguments = !lines[n].slice(line.indexOf("(") + 1, line.lastIndexOf(")")).trim();
+            const identity = receiver?.startsWith("global::") && noArguments ? `${receiver}${call[2]}` : undefined;
+            method.sites ??= [];
+            method.sites.push({ role: "Call", target: call[2], line: n + 1,
+              ...(identity ? { qualified: identity } : {}), ...(receiver ? { text: receiver } : {}) });
+          }
+          if (opened) for (const ch of line) depth += ch === "{" ? 1 : ch === "}" ? -1 : 0;
+        }
+      }
       const owner = method.name.split(".")[0];
       const types = new Map<string, string>();
       const names = new Set(method.calls);

@@ -4,7 +4,8 @@ import {moduleProjection,ModuleReadBatch,readModuleBatch,readModuleBatchSync} fr
 import {projectionArgs,projectionPattern} from "./git-projection.ts";
 import fs from "node:fs";
 import path from "node:path";
-import type { GraphIndex, CodeSymbol } from "./types.ts";
+import {gitPartialReason,mergeTrace} from "./checkout-context.ts";
+import type { GraphIndex, CodeSymbol, QueryTrace, QueryPartialReason } from "./types.ts";
 import {queryLookup,symbolNames} from "./store.ts";
 import {GitScopeError,gitGrepFiles,gitGrepFilesSync,requireGitPaths,gitPathsSync,type GitSnapshot} from "./git-scope.ts";
 import {indexSpecificFiles,syncGraphIndex} from "./indexer.ts";
@@ -39,11 +40,34 @@ export function readBoundedSnippet(projectRoot: string, relFile: string, startLi
   }
 }
 
+export type QueryScope = ReturnType<typeof syncGraphIndex> & { trace?: QueryTrace };
+export function failedGitScope(scope: QueryScope, error: GitScopeError): QueryScope {
+  return { ...scope, trace: mergeTrace(scope.trace ?? {}, undefined, gitPartialReason(error)) };
+}
+export function queryCoverage(scope: QueryScope) {
+  const reasons = new Set(scope.trace?.partialReasons);
+  if (scope.degraded && !reasons.size) reasons.add("scope-unavailable");
+  return {
+    mark(reason: QueryPartialReason) { reasons.add(reason); },
+    incomplete: () => reasons.size > 0,
+    trace(): QueryTrace | undefined {
+      return scope.trace || reasons.size ? mergeTrace(scope.trace ?? {}, undefined, ...reasons) : undefined;
+    },
+    rows(reply: QueryReply, expected = true): string[] | null {
+      if (Array.isArray(reply)) return reply;
+      if (reply) reasons.add(reply.reason);
+      else if (expected) reasons.add("scope-unavailable");
+      return null;
+    }
+  };
+}
+export type QueryCoverage = ReturnType<typeof queryCoverage>;
+
 // A failed Git search keeps the existing index and reports incomplete evidence.
-export function searchFrontier(root: string, scope: ReturnType<typeof syncGraphIndex>, deadline=Infinity) {
+export function searchFrontier(root: string, scope: QueryScope, coverage=queryCoverage(scope), deadline=Infinity) {
   const searched = new Set<string>();
   let complete = scope.mode === "full";
-  return function* (terms: Iterable<string>, paths: Iterable<string> = []):Generator<string[],boolean,string[]|null> {
+  return function* (terms: Iterable<string>, paths: Iterable<string> = []):Generator<string[],boolean,QueryReply> {
     if (complete) return false;
     const literals = new Set<string>(paths);
     for (const term of terms) {
@@ -57,29 +81,35 @@ export function searchFrontier(root: string, scope: ReturnType<typeof syncGraphI
     if (!pending.length) return false;
     for (const term of pending) searched.add(term);
     // git reads literals on stdin, so large frontiers also fit the Windows command-line limit.
-    const hits = yield pending;
-    if(performance.now()>=deadline){scope.degraded=true;return false;}
-    if (!hits && scope.git){scope.degraded=true;complete=true;return false;}
-    if (!hits) {
-      indexSpecificFiles(root, scope.knownFiles, { index:scope.index, paths: scope.paths, deadline });
-      complete = true;
-    } else if (hits.length) indexSpecificFiles(root, hits, { index:scope.index, paths: scope.paths, followImports: hits.some(f=>f.endsWith(".xaml"))?1:0,deadline });
+    const reply = yield pending;
+    const hits = coverage.rows(reply, scope.git);
+    if (performance.now() >= deadline) {
+      scope.degraded=true;
+      if (!reply || Array.isArray(reply)) coverage.mark("deadline");
+      return false;
+    }
+    if (!hits && (reply || scope.git)) { scope.degraded=true;complete = true;return false; }
+    const files = new Set(hits ?? scope.knownFiles);
+    const {stats} = indexSpecificFiles(root, files, { index:scope.index, paths: scope.paths, followImports: hits?.some(f=>f.endsWith(".xaml"))?1:0,deadline });
+    if (stats.scanned < files.size) coverage.mark("deadline");
+    if (!hits) complete = true;
     return true;
   };
 }
 
 
-export type QuerySteps<T> = Generator<string[]|typeof moduleProjection|ModuleReadBatch,T,string[]|null>;
+type QueryReply = string[] | null | { reason: QueryPartialReason };
+export type QuerySteps<T> = Generator<string[]|typeof moduleProjection|ModuleReadBatch,T,QueryReply>;
 export function runSync<T>(root:string, steps:QuerySteps<T>,deadline=Infinity):T {
   let step=steps.next();
   while(!step.done){
     const remaining=Math.min(4000,Math.ceil(deadline-performance.now()));
-    let rows:string[]|null;
-    try { rows=remaining<=0?null:step.value instanceof ModuleReadBatch
-      ?readModuleBatchSync(root,step.value.files,deadline):step.value===moduleProjection
+    let rows:QueryReply;
+    try { rows=remaining<=0?{reason:"deadline"}:step.value instanceof ModuleReadBatch
+      ?readModuleBatchSync(root,step.value,deadline):step.value===moduleProjection
       ?gitPathsSync(root,projectionArgs,true,projectionPattern+aliasProjection(root),remaining)
       :gitGrepFilesSync(root,step.value as string[],Infinity,remaining);
-    } catch(error){if(!(error instanceof GitScopeError) || !Array.isArray(step.value))throw error;rows=null;}
+    } catch(error){if(!(error instanceof GitScopeError))throw error;rows={reason:gitPartialReason(error)};}
     step=steps.next(rows);
   }
   return step.value;
@@ -106,18 +136,22 @@ export async function runAsync<T>(
   while (!step.done) {
     const remaining = deadline - performance.now();
     if (remaining <= 0) {
-      step = steps.next(null);
+      step = steps.next({reason:"deadline"});
     } else if (step.value instanceof ModuleReadBatch) {
-      step = steps.next(await readModuleBatch(root,step.value.files,deadline));
+      step = steps.next(await readModuleBatch(root,step.value,deadline));
     } else if (step.value === moduleProjection) {
-      const result = prefetched && (await prefetched)[0];
-      if (result?.status === "rejected") throw result.reason;
-      step = steps.next(result ? result.value : await readProjection());
+      let rows: QueryReply;
+      try {
+        const result = prefetched && (await prefetched)[0];
+        if (result?.status === "rejected") throw result.reason;
+        rows = result ? result.value : await readProjection();
+      } catch (error) { if (!(error instanceof GitScopeError)) throw error; rows = {reason:gitPartialReason(error)}; }
+      step = steps.next(rows);
     } else {
       const timeout = Math.max(1, Math.min(4000, Math.ceil(remaining)));
-      let hits:string[]|null;
+      let hits:QueryReply;
       try {hits=await gitGrepFiles(root, step.value as string[], Infinity, state, timeout);}
-      catch(error){if(!(error instanceof GitScopeError))throw error;hits=null;}
+      catch(error){if(!(error instanceof GitScopeError))throw error;hits={reason:gitPartialReason(error)};}
       step=steps.next(hits);
     }
   }
