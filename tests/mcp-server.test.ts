@@ -3,7 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { closeQuerySessions } from "../lib/gentle-graph/query-session.ts";
 import { clearMemoryCache } from "../lib/gentle-graph/store.ts";
@@ -20,29 +20,46 @@ const SOURCES: Record<string, string> = {
   "tests/math.test.ts": 'import { addNumbers } from "../src/math";\n\naddNumbers(1, 2);\n'
 };
 
-const roots: string[] = [];
-const children: ChildProcess[] = [];
-after(async () => {
-  for (const child of children) if (child.exitCode === null) child.kill();
-  await closeQuerySessions();
-  for (const root of roots) {
-    clearMemoryCache(root);
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-  }
-});
+const BILLING: Record<string, string> = {
+  ...SOURCES,
+  "src/order.ts": 'import { invoiceTotal } from "./invoice";\n\nexport function orderTotal(invoices: number[][]) {\n  let total = 0;\n  for (const lines of invoices) total += invoiceTotal(lines);\n  return total;\n}\n',
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [
+    `src/billing/invoice-total-${i}.ts`,
+    `import { addNumbers } from "../math";\n\nexport function invoiceTotal${i}(invoiceLineAmountsInCents: number[], fixedProcessingFeeInCents: number) {\n  let runningTotalInCents = fixedProcessingFeeInCents;\n  for (const invoiceLineAmountInCents of invoiceLineAmountsInCents) {\n    runningTotalInCents = addNumbers(runningTotalInCents, invoiceLineAmountInCents);\n  }\n  const roundedTotalInCents = Math.round(runningTotalInCents * 100) / 100;\n  const totalWithSalesTaxInCents = addNumbers(roundedTotalInCents, roundedTotalInCents * 0.19);\n  return totalWithSalesTaxInCents > 1000 ? totalWithSalesTaxInCents * 0.95 : totalWithSalesTaxInCents;\n}\n`
+  ]))
+};
 
-function tempDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gentle-graph-mcp-"));
-  roots.push(dir);
-  return dir;
+function createSandbox(t: TestContext) {
+  const roots: string[] = [];
+  const children: ChildProcess[] = [];
+  t.after(async () => {
+    await Promise.all(children.filter(child => child.exitCode === null && child.signalCode === null).map(child => new Promise(resolve => {
+      child.once("close", resolve);
+      child.kill();
+    })));
+    await closeQuerySessions();
+    for (const root of roots) {
+      clearMemoryCache(root);
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+  return { roots, children };
 }
+
+type Sandbox = ReturnType<typeof createSandbox>;
 
 function git(root: string, ...args: string[]) {
   execFileSync("git", ["-c", "user.name=Graph Test", "-c", "user.email=test@example.invalid", ...args], { cwd: root, stdio: "pipe", windowsHide: true });
 }
 
-function template(sources: Record<string, string>) {
-  const root = tempDir();
+function tempDir(sandbox: Sandbox) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gentle-graph-mcp-"));
+  sandbox.roots.push(dir);
+  return dir;
+}
+
+function project(sandbox: Sandbox, sources = SOURCES) {
+  const root = tempDir(sandbox);
   for (const [file, source] of Object.entries(sources)) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), source);
@@ -50,22 +67,6 @@ function template(sources: Record<string, string>) {
   git(root, "init", "-q");
   git(root, "add", ".");
   git(root, "commit", "-qm", "fixture");
-  return root;
-}
-
-const TEMPLATE = template(SOURCES);
-const BILLING = template({
-  ...SOURCES,
-  "src/order.ts": 'import { invoiceTotal } from "./invoice";\n\nexport function orderTotal(invoices: number[][]) {\n  let total = 0;\n  for (const lines of invoices) total += invoiceTotal(lines);\n  return total;\n}\n',
-  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [
-    `src/billing/invoice-total-${i}.ts`,
-    `import { addNumbers } from "../math";\n\nexport function invoiceTotal${i}(invoiceLineAmountsInCents: number[], fixedProcessingFeeInCents: number) {\n  let runningTotalInCents = fixedProcessingFeeInCents;\n  for (const invoiceLineAmountInCents of invoiceLineAmountsInCents) {\n    runningTotalInCents = addNumbers(runningTotalInCents, invoiceLineAmountInCents);\n  }\n  const roundedTotalInCents = Math.round(runningTotalInCents * 100) / 100;\n  const totalWithSalesTaxInCents = addNumbers(roundedTotalInCents, roundedTotalInCents * 0.19);\n  return totalWithSalesTaxInCents > 1000 ? totalWithSalesTaxInCents * 0.95 : totalWithSalesTaxInCents;\n}\n`
-  ]))
-});
-
-function project(from = TEMPLATE) {
-  const root = tempDir();
-  fs.cpSync(from, root, { recursive: true });
   return root;
 }
 
@@ -83,12 +84,12 @@ function extensionTools(): Promise<Map<string, any>> {
   });
 }
 
-function startServer(cwd: string, extraEnv: Record<string, string> = {}) {
+function startServer(sandbox: Sandbox, cwd: string, extraEnv: Record<string, string> = {}) {
   const env = { ...process.env, ...extraEnv };
   delete env.GENTLE_PI_AGENTS_CHILD;
   delete env.GENTLE_WORKTREE_ROOT;
   const child = spawn(process.execPath, [SERVER], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-  children.push(child);
+  sandbox.children.push(child);
   const pending = new Map<unknown, (message: any) => void>();
   const unmatched: ((message: any) => void)[] = [];
   let stderr = "";
@@ -139,8 +140,9 @@ function callTool(server: ReturnType<typeof startServer>, name: string, args: Re
   return server.request("tools/call", { name, arguments: args });
 }
 
-it("negotiates the legacy handshake and lets modern clients fall back to it", { timeout: 60_000 }, async () => {
-  const server = startServer(project());
+it("negotiates the legacy handshake and lets modern clients fall back to it", { timeout: 60_000 }, async t => {
+  const sandbox = createSandbox(t);
+  const server = startServer(sandbox, project(sandbox));
   const legacy = await initialize(server, "2025-06-18");
   assert.equal(legacy.result.protocolVersion, "2025-06-18");
   assert.deepEqual(legacy.result.capabilities, { tools: {} });
@@ -164,9 +166,10 @@ it("negotiates the legacy handshake and lets modern clients fall back to it", { 
   assert.equal(await server.close(), 0);
 });
 
-it("lists the extension's tools with the same schemas and descriptions", { timeout: 60_000 }, async () => {
+it("lists the extension's tools with the same schemas and descriptions", { timeout: 60_000 }, async t => {
+  const sandbox = createSandbox(t);
   const tools = await extensionTools();
-  const server = startServer(project());
+  const server = startServer(sandbox, project(sandbox));
   await initialize(server);
   const listed = (await server.request("tools/list")).result.tools;
   assert.deepEqual(listed.map((tool: any) => tool.name).sort(), [...tools.keys()].sort());
@@ -178,12 +181,15 @@ it("lists the extension's tools with the same schemas and descriptions", { timeo
   assert.equal(await server.close(), 0);
 });
 
-it("answers tools/call with the extension's output", { timeout: 120_000 }, async () => {
+it("answers tools/call with the extension's output", { timeout: 120_000 }, async t => {
+  const sandbox = createSandbox(t);
   const tools = await extensionTools();
-  const server = startServer(project());
+  const server = startServer(sandbox, project(sandbox));
   await initialize(server);
+  const billing = project(sandbox, BILLING);
   const edited = () => {
-    const root = project(BILLING);
+    const root = tempDir(sandbox);
+    fs.cpSync(billing, root, { recursive: true });
     fs.writeFileSync(path.join(root, "src/math.ts"), "export function addNumbers(a: number, b: number) {\n  return b + a;\n}\n");
     return root;
   };
@@ -209,9 +215,10 @@ it("answers tools/call with the extension's output", { timeout: 120_000 }, async
   assert.equal(await server.close(), 0);
 });
 
-it("reports invalid arguments and engine failures as tool errors", { timeout: 60_000 }, async () => {
-  const root = project();
-  const server = startServer(root);
+it("reports invalid arguments and engine failures as tool errors", { timeout: 60_000 }, async t => {
+  const sandbox = createSandbox(t);
+  const root = project(sandbox);
+  const server = startServer(sandbox, root);
   await initialize(server);
   const outOfRange = await callTool(server, "graph_guide", { intent: "totals", limit: 50 });
   assert.equal(outOfRange.result.isError, true);
@@ -230,12 +237,13 @@ it("reports invalid arguments and engine failures as tool errors", { timeout: 60
   assert.equal(await server.close(), 0);
 });
 
-it("finishes in-flight requests and publishes the index when stdin ends", { timeout: 120_000 }, async () => {
-  const root = project();
+it("finishes in-flight requests and publishes the index when stdin ends", { timeout: 120_000 }, async t => {
+  const sandbox = createSandbox(t);
+  const root = project(sandbox);
   for (let i = 0; i < 550; i++) fs.writeFileSync(path.join(root, `f${i}.ts`), `export function f${i}() {}\n`);
   git(root, "add", ".");
   git(root, "commit", "-qm", "filler");
-  const server = startServer(root);
+  const server = startServer(sandbox, root);
   await initialize(server);
   const inFlight = callTool(server, "graph_guide", { intent: "add numbers for an invoice total" });
   assert.equal(await server.close(), 0);
@@ -243,15 +251,16 @@ it("finishes in-flight requests and publishes the index when stdin ends", { time
   assert.equal(cold.result.isError, undefined, cold.result.content[0].text);
   assert.match(cold.result.content[0].text, /index: cold/);
   assert.deepEqual(locks(root), []);
-  const restarted = startServer(root);
+  const restarted = startServer(sandbox, root);
   await initialize(restarted);
   assert.match((await callTool(restarted, "graph_guide", { intent: "add numbers for an invoice total" })).result.content[0].text, /index: warm/);
   assert.equal(await restarted.close(), 0);
 });
 
-it("serves two instances on the same worktree at once", { timeout: 60_000 }, async () => {
-  const root = project();
-  const servers = [startServer(root, { GENTLE_GRAPH_TELEMETRY: "1" }), startServer(root, { GENTLE_GRAPH_TELEMETRY: "1" })];
+it("serves two instances on the same worktree at once", { timeout: 60_000 }, async t => {
+  const sandbox = createSandbox(t);
+  const root = project(sandbox);
+  const servers = [startServer(sandbox, root, { GENTLE_GRAPH_TELEMETRY: "1" }), startServer(sandbox, root, { GENTLE_GRAPH_TELEMETRY: "1" })];
   await Promise.all(servers.map(server => initialize(server)));
   const replies = await Promise.all(servers.map(server => callTool(server, "graph_guide", { intent: "add numbers for an invoice total" })));
   replies.push(...await Promise.all(servers.map(server => {
@@ -272,9 +281,10 @@ it("serves two instances on the same worktree at once", { timeout: 60_000 }, asy
   assert.equal(new Set(events.map(event => event.sessionId)).size, 2);
 });
 
-it("stops a cancelled call and sends no reply for it", { timeout: 60_000 }, async () => {
-  const root = project();
-  const server = startServer(root, { GENTLE_GRAPH_TELEMETRY: "1" });
+it("stops a cancelled call and sends no reply for it", { timeout: 60_000 }, async t => {
+  const sandbox = createSandbox(t);
+  const root = project(sandbox);
+  const server = startServer(sandbox, root, { GENTLE_GRAPH_TELEMETRY: "1" });
   await initialize(server);
   let stray: unknown;
   server.next().then(message => { stray = message; });
