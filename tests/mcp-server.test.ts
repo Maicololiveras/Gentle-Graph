@@ -3,7 +3,6 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
 import { after, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { closeQuerySessions } from "../lib/gentle-graph/query-session.ts";
@@ -60,7 +59,7 @@ const BILLING = template({
   "src/order.ts": 'import { invoiceTotal } from "./invoice";\n\nexport function orderTotal(invoices: number[][]) {\n  let total = 0;\n  for (const lines of invoices) total += invoiceTotal(lines);\n  return total;\n}\n',
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [
     `src/billing/invoice-total-${i}.ts`,
-    `import { addNumbers } from "../math";\n\nexport function invoiceTotal${i}(lines: number[], fee: number) {\n  let total = fee;\n  for (const line of lines) {\n    total = addNumbers(total, line);\n  }\n  const rounded = Math.round(total * 100) / 100;\n  const withTax = addNumbers(rounded, rounded * 0.19);\n  return withTax > 1000 ? withTax * 0.95 : withTax;\n}\n`
+    `import { addNumbers } from "../math";\n\nexport function invoiceTotal${i}(invoiceLineAmountsInCents: number[], fixedProcessingFeeInCents: number) {\n  let runningTotalInCents = fixedProcessingFeeInCents;\n  for (const invoiceLineAmountInCents of invoiceLineAmountsInCents) {\n    runningTotalInCents = addNumbers(runningTotalInCents, invoiceLineAmountInCents);\n  }\n  const roundedTotalInCents = Math.round(runningTotalInCents * 100) / 100;\n  const totalWithSalesTaxInCents = addNumbers(roundedTotalInCents, roundedTotalInCents * 0.19);\n  return totalWithSalesTaxInCents > 1000 ? totalWithSalesTaxInCents * 0.95 : totalWithSalesTaxInCents;\n}\n`
   ]))
 });
 
@@ -94,13 +93,20 @@ function startServer(cwd: string, extraEnv: Record<string, string> = {}) {
   const unmatched: ((message: any) => void)[] = [];
   let stderr = "";
   child.stderr!.on("data", chunk => { stderr += chunk; });
-  readline.createInterface({ input: child.stdout!, crlfDelay: Infinity }).on("line", line => {
-    const message = JSON.parse(line);
-    const resolve = pending.get(message.id);
-    if (resolve) {
-      pending.delete(message.id);
-      resolve(message);
-    } else unmatched.shift()?.(message);
+  let buffered = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk: string) => {
+    const lines = chunk.split(/\r?\n/);
+    lines[0] = buffered + lines[0];
+    buffered = lines.pop()!;
+    for (const line of lines.filter(Boolean)) {
+      const message = JSON.parse(line);
+      const resolve = pending.get(message.id);
+      if (resolve) {
+        pending.delete(message.id);
+        resolve(message);
+      } else unmatched.shift()?.(message);
+    }
   });
   const exited = new Promise<number | null>(resolve => child.once("close", code => resolve(code)));
   let nextId = 0;
@@ -187,15 +193,18 @@ it("answers tools/call with the extension's output", { timeout: 120_000 }, async
     ["graph_impact", { target: "addNumbers" }],
     ["graph_guard_diff", {}],
     ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }],
-    ["graph_guide", { intent: "add numbers for an invoice total", includeSnippets: true, limit: 3, scope: "src" }],
-    ["graph_inspect", { symbol: "addNumbers", depth: 2 }],
+    ["graph_guide", { intent: "add numbers for an invoice total", includeSnippets: true }],
+    ["graph_guide", { intent: "add numbers for an invoice total", includeSnippets: true, limit: 1, scope: "src" }],
+    ["graph_inspect", { symbol: "addNumbers", depth: 3 }],
     ["graph_impact", { target: "addNumbers", scope: "src" }],
-    ["graph_register_pattern", { domain: "billing", entry: "src/invoice.ts", guidance: "Total invoices with invoiceTotal.", files: ["src/invoice.ts", "src/math.ts"] }]
+    ["graph_register_pattern", { domain: "billing", entry: "src/invoice.ts", guidance: "Total invoices with invoiceTotal. Add the fee first.", files: ["src/invoice.ts", "src/math.ts"] }]
   ] as const) {
+    const root = edited();
     const expected = await tools.get(name).execute("extension", { ...args, projectRoot: edited() });
-    const reply = await callTool(server, name, { ...args, projectRoot: edited() });
+    const reply = await callTool(server, name, { ...args, projectRoot: root });
     assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
     assert.equal(reply.result.content[0].text, expected.content[0].text, name);
+    if ("guidance" in args) assert.ok(fs.readFileSync(path.join(root, ".gentle-graph", "guide.json"), "utf8").includes(args.guidance), name);
   }
   assert.equal(await server.close(), 0);
 });
@@ -260,6 +269,7 @@ it("serves two instances on the same worktree at once", { timeout: 60_000 }, asy
   assert.equal(events.length, 4);
   assert.equal(new Set(events.map(event => JSON.stringify([event.sessionId, event.callId]))).size, 4);
   assert.ok(events.every(event => event.sessionId));
+  assert.equal(new Set(events.map(event => event.sessionId)).size, 2);
 });
 
 it("stops a cancelled call and sends no reply for it", { timeout: 60_000 }, async () => {
@@ -268,12 +278,19 @@ it("stops a cancelled call and sends no reply for it", { timeout: 60_000 }, asyn
   await initialize(server);
   let stray: unknown;
   server.next().then(message => { stray = message; });
-  server.send(JSON.stringify({ jsonrpc: "2.0", id: "cancel-me", method: "tools/call", params: { name: "graph_guide", arguments: { intent: "add numbers for an invoice total" } } }));
-  server.send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "cancel-me", reason: "test" } }));
+  const calls = [
+    ["graph_guide", { intent: "add numbers for an invoice total" }],
+    ["graph_inspect", { symbol: "addNumbers" }],
+    ["graph_impact", { target: "addNumbers" }]
+  ] as const;
+  for (const [name, args] of calls) {
+    server.send(JSON.stringify({ jsonrpc: "2.0", id: "cancel-" + name, method: "tools/call", params: { name, arguments: args } }));
+    server.send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "cancel-" + name, reason: "test" } }));
+  }
   const after = await callTool(server, "graph_guide", { intent: "add numbers for an invoice total" });
   assert.equal(after.result.isError, undefined, after.result.content[0].text);
   assert.equal(await server.close(), 0);
   assert.equal(stray, undefined);
   const events = fs.readFileSync(path.join(root, ".gentle-graph", "telemetry.jsonl"), "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
-  assert.equal(events.find(event => event.callId === 'mcp:"cancel-me"')?.error, "AbortError");
+  for (const [name] of calls) assert.equal(events.find(event => event.callId === `mcp:"cancel-${name}"`)?.error, "AbortError", name);
 });

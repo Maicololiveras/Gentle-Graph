@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import readline from "node:readline";
 import type { QueryReply } from "../lib/gentle-graph/query-session.ts";
 import type { GraphTool } from "../lib/gentle-graph/telemetry.ts";
 
@@ -189,15 +188,25 @@ async function handle(line: string) {
 
 const inFlight = new Set<Promise<void>>();
 process.stdout.on("error", () => {});
-const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-lines.on("line", line => {
+
+function receive(line: string) {
   if (!line.trim()) return;
   const task: Promise<void> = handle(line)
     .then(reply => { if (reply) process.stdout.write(JSON.stringify(reply) + "\n"); })
     .finally(() => inFlight.delete(task));
   inFlight.add(task);
+}
+
+let buffered = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk: string) => {
+  const lines = chunk.split(/\r?\n/);
+  lines[0] = buffered + lines[0];
+  buffered = lines.pop()!;
+  for (const line of lines) receive(line);
 });
-lines.once("close", async () => {
+process.stdin.once("end", async () => {
+  receive(buffered);
   await Promise.allSettled(inFlight);
   const graph = await engine?.catch(() => undefined);
   if (!graph) return;
