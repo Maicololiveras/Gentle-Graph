@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+import { after, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { closeQuerySessions } from "../lib/gentle-graph/query-session.ts";
+import { clearMemoryCache } from "../lib/gentle-graph/store.ts";
+
+delete process.env.GENTLE_PI_AGENTS_CHILD;
+delete process.env.GENTLE_WORKTREE_ROOT;
+
+const SERVER = fileURLToPath(new URL("../bin/gentle-graph-mcp.ts", import.meta.url));
+const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const SOURCES: Record<string, string> = {
+  ".gitignore": ".gentle-graph/\n",
+  "src/math.ts": "export function addNumbers(a: number, b: number) {\n  return a + b;\n}\n",
+  "src/invoice.ts": 'import { addNumbers } from "./math";\n\nexport function invoiceTotal(lines: number[]) {\n  let total = 0;\n  for (const line of lines) total = addNumbers(total, line);\n  return total;\n}\n',
+  "tests/math.test.ts": 'import { addNumbers } from "../src/math";\n\naddNumbers(1, 2);\n'
+};
+
+const roots: string[] = [];
+const children: ChildProcess[] = [];
+after(async () => {
+  for (const child of children) if (child.exitCode === null) child.kill();
+  await closeQuerySessions();
+  for (const root of roots) {
+    clearMemoryCache(root);
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+function tempDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gentle-graph-mcp-"));
+  roots.push(dir);
+  return dir;
+}
+
+function git(root: string, ...args: string[]) {
+  execFileSync("git", ["-c", "user.name=Graph Test", "-c", "user.email=test@example.invalid", ...args], { cwd: root, stdio: "pipe", windowsHide: true });
+}
+
+const TEMPLATE = (() => {
+  const root = tempDir();
+  for (const [file, source] of Object.entries(SOURCES)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), source);
+  }
+  git(root, "init", "-q");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "fixture");
+  return root;
+})();
+
+function project() {
+  const root = tempDir();
+  fs.cpSync(TEMPLATE, root, { recursive: true });
+  return root;
+}
+
+function locks(root: string) {
+  const dir = path.join(root, ".gentle-graph");
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter(file => file.endsWith(".lock") || file.endsWith(".lock.reap"));
+}
+
+function extensionTools(): Promise<Map<string, any>> {
+  return import("../extensions/gentle-graph.ts").then(({ default: register }) => {
+    const tools = new Map<string, any>();
+    register({ registerTool: (tool: any) => tools.set(tool.name, tool), on: () => {} } as any);
+    return tools;
+  });
+}
+
+function startServer(cwd: string) {
+  const env = { ...process.env };
+  delete env.GENTLE_PI_AGENTS_CHILD;
+  delete env.GENTLE_WORKTREE_ROOT;
+  const child = spawn(process.execPath, [SERVER], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  children.push(child);
+  const pending = new Map<unknown, (message: any) => void>();
+  const unmatched: ((message: any) => void)[] = [];
+  let stderr = "";
+  child.stderr!.on("data", chunk => { stderr += chunk; });
+  readline.createInterface({ input: child.stdout!, crlfDelay: Infinity }).on("line", line => {
+    const message = JSON.parse(line);
+    const resolve = pending.get(message.id);
+    if (resolve) {
+      pending.delete(message.id);
+      resolve(message);
+    } else unmatched.shift()?.(message);
+  });
+  const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
+  let nextId = 0;
+  return {
+    request(method: string, params?: unknown): Promise<any> {
+      const id = ++nextId;
+      const reply = new Promise<any>(resolve => pending.set(id, resolve));
+      child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      return reply;
+    },
+    send(line: string) { child.stdin!.write(line + "\n"); },
+    next(): Promise<any> { return new Promise(resolve => unmatched.push(resolve)); },
+    close(): Promise<number | null> {
+      child.stdin!.end();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Server did not exit after stdin closed: " + stderr)), 30_000);
+        exited.then(code => { clearTimeout(timer); resolve(code); });
+      });
+    }
+  };
+}
+
+async function initialize(server: ReturnType<typeof startServer>, protocolVersion = "2025-11-25") {
+  const reply = await server.request("initialize", { protocolVersion, capabilities: {}, clientInfo: { name: "test", version: "0" } });
+  server.send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+  return reply;
+}
+
+function callTool(server: ReturnType<typeof startServer>, name: string, args: Record<string, unknown>) {
+  return server.request("tools/call", { name, arguments: args });
+}
+
+it("negotiates the legacy handshake and lets modern clients fall back to it", { timeout: 60_000 }, async () => {
+  const server = startServer(project());
+  const legacy = await initialize(server, "2025-06-18");
+  assert.equal(legacy.result.protocolVersion, "2025-06-18");
+  assert.deepEqual(legacy.result.capabilities, { tools: {} });
+  assert.deepEqual(legacy.result.serverInfo, { name: "gentle-graph", version: VERSION });
+  assert.equal((await initialize(server, "2099-01-01")).result.protocolVersion, "2025-11-25");
+  assert.deepEqual((await server.request("ping")).result, {});
+  assert.equal((await server.request("server/discover")).error.code, -32601);
+  const parseError = server.next();
+  server.send("{not json");
+  assert.deepEqual(await parseError, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+  assert.equal(await server.close(), 0);
+});
+
+it("lists the extension's tools with the same schemas and descriptions", { timeout: 60_000 }, async () => {
+  const tools = await extensionTools();
+  const server = startServer(project());
+  await initialize(server);
+  const listed = (await server.request("tools/list")).result.tools;
+  assert.deepEqual(listed.map((tool: any) => tool.name).sort(), [...tools.keys()].sort());
+  for (const tool of listed) {
+    const original = tools.get(tool.name);
+    assert.equal(tool.description, original.description, tool.name);
+    assert.deepEqual(tool.inputSchema, JSON.parse(JSON.stringify(original.parameters)), tool.name);
+  }
+  assert.equal(await server.close(), 0);
+});
+
+it("answers tools/call with the extension's output", { timeout: 120_000 }, async () => {
+  const tools = await extensionTools();
+  const server = startServer(project());
+  await initialize(server);
+  for (const [name, args] of [
+    ["graph_guide", { intent: "add numbers for an invoice total" }],
+    ["graph_inspect", { symbol: "addNumbers" }],
+    ["graph_impact", { target: "addNumbers" }]
+  ] as const) {
+    const expected = await tools.get(name).execute("extension", { ...args, projectRoot: project() });
+    const reply = await callTool(server, name, { ...args, projectRoot: project() });
+    assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
+    assert.equal(reply.result.content[0].text, expected.content[0].text, name);
+  }
+  const root = project();
+  for (const [name, args] of [
+    ["graph_guard_diff", {}],
+    ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }]
+  ] as const) {
+    const reply = await callTool(server, name, { ...args, projectRoot: root });
+    assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
+    assert.ok(reply.result.content[0].text.length > 0, name);
+  }
+  assert.equal(await server.close(), 0);
+});
+
+it("reports invalid arguments and engine failures as tool errors", { timeout: 60_000 }, async () => {
+  const root = project();
+  const server = startServer(root);
+  await initialize(server);
+  const outOfRange = await callTool(server, "graph_guide", { intent: "totals", limit: 50 });
+  assert.equal(outOfRange.result.isError, true);
+  assert.match(outOfRange.result.content[0].text, /limit/);
+  const missing = await callTool(server, "graph_inspect", {});
+  assert.equal(missing.result.isError, true);
+  assert.match(missing.result.content[0].text, /symbol/);
+  const failed = await callTool(server, "graph_guard_diff", { projectRoot: path.join(root, "missing") });
+  assert.equal(failed.result.isError, true);
+  assert.equal((await callTool(server, "graph_unknown", {})).error.code, -32602);
+  const coerced = await callTool(server, "graph_guide", { intent: "add numbers", limit: "5", scope: null });
+  assert.equal(coerced.result.isError, undefined, coerced.result.content[0].text);
+  assert.equal(await server.close(), 0);
+});
+
+it("finishes in-flight requests and publishes the index when stdin ends", { timeout: 120_000 }, async () => {
+  const root = project();
+  for (let i = 0; i < 550; i++) fs.writeFileSync(path.join(root, `f${i}.ts`), `export function f${i}() {}\n`);
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "filler");
+  const server = startServer(root);
+  await initialize(server);
+  const inFlight = callTool(server, "graph_guide", { intent: "add numbers for an invoice total" });
+  assert.equal(await server.close(), 0);
+  const cold = await inFlight;
+  assert.equal(cold.result.isError, undefined, cold.result.content[0].text);
+  assert.match(cold.result.content[0].text, /index: cold/);
+  assert.deepEqual(locks(root), []);
+  const restarted = startServer(root);
+  await initialize(restarted);
+  assert.match((await callTool(restarted, "graph_guide", { intent: "add numbers for an invoice total" })).result.content[0].text, /index: warm/);
+  assert.equal(await restarted.close(), 0);
+});
+
+it("serves two instances on the same worktree at once", { timeout: 60_000 }, async () => {
+  const root = project();
+  const servers = [startServer(root), startServer(root)];
+  await Promise.all(servers.map(server => initialize(server)));
+  const replies = await Promise.all(servers.map(server => callTool(server, "graph_guide", { intent: "add numbers for an invoice total" })));
+  for (const reply of replies) {
+    assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
+    assert.match(reply.result.content[0].text, /src\/(math|invoice)\.ts/);
+  }
+  assert.deepEqual(await Promise.all(servers.map(server => server.close())), [0, 0]);
+  assert.deepEqual(locks(root), []);
+});
