@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import readline from "node:readline";
 import type { QueryReply } from "../lib/gentle-graph/query-session.ts";
@@ -12,8 +13,9 @@ interface Schema {
   properties?: Record<string, Schema>;
 }
 
-const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18"];
+const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
 const VERSION: string = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const SESSION_ID = randomUUID();
 const projectRoot: Schema = { type: "string" };
 
 const TOOLS: { name: GraphTool; description: string; inputSchema: Schema }[] = [
@@ -69,7 +71,8 @@ function expected(schema: Schema): string {
 }
 
 function readArguments(schema: Schema, input: unknown): Record<string, any> {
-  const args = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+  if (input !== undefined && input !== null && (typeof input !== "object" || Array.isArray(input))) throw new Error("arguments must be an object");
+  const args = (input ?? {}) as Record<string, unknown>;
   const values: Record<string, unknown> = {};
   for (const [key, property] of Object.entries(schema.properties!)) {
     let value = args[key];
@@ -128,10 +131,10 @@ async function callTool(id: unknown, params: any) {
   try {
     const reply = await query(graph, tool.name, args, root);
     const text = displayText(graph, tool.name, reply);
-    graph.writer.record(graph.queryEvent(tool.name, callId, root, undefined, null, performance.now() - start, { ...reply, text }));
+    graph.writer.record(graph.queryEvent(tool.name, callId, root, SESSION_ID, null, performance.now() - start, { ...reply, text }));
     return success(id, { content: [{ type: "text", text }] });
   } catch (error) {
-    graph.writer.record(graph.queryEvent(tool.name, callId, root, undefined, null, performance.now() - start, undefined, error instanceof Error ? error.name : "Error"));
+    graph.writer.record(graph.queryEvent(tool.name, callId, root, SESSION_ID, null, performance.now() - start, undefined, error instanceof Error ? error.name : "Error"));
     return success(id, { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true });
   }
 }

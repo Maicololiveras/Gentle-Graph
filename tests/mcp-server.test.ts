@@ -74,8 +74,8 @@ function extensionTools(): Promise<Map<string, any>> {
   });
 }
 
-function startServer(cwd: string) {
-  const env = { ...process.env };
+function startServer(cwd: string, extraEnv: Record<string, string> = {}) {
+  const env = { ...process.env, ...extraEnv };
   delete env.GENTLE_PI_AGENTS_CHILD;
   delete env.GENTLE_WORKTREE_ROOT;
   const child = spawn(process.execPath, [SERVER], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -129,6 +129,7 @@ it("negotiates the legacy handshake and lets modern clients fall back to it", { 
   assert.equal(legacy.result.protocolVersion, "2025-06-18");
   assert.deepEqual(legacy.result.capabilities, { tools: {} });
   assert.deepEqual(legacy.result.serverInfo, { name: "gentle-graph", version: VERSION });
+  assert.equal((await initialize(server, "2024-11-05")).result.protocolVersion, "2024-11-05");
   assert.equal((await initialize(server, "2099-01-01")).result.protocolVersion, "2025-11-25");
   assert.deepEqual((await server.request("ping")).result, {});
   assert.equal((await server.request("server/discover")).error.code, -32601);
@@ -188,6 +189,9 @@ it("reports invalid arguments and engine failures as tool errors", { timeout: 60
   const missing = await callTool(server, "graph_inspect", {});
   assert.equal(missing.result.isError, true);
   assert.match(missing.result.content[0].text, /symbol/);
+  const notAnObject = await server.request("tools/call", { name: "graph_guard_diff", arguments: "projectRoot" });
+  assert.equal(notAnObject.result.isError, true);
+  assert.match(notAnObject.result.content[0].text, /arguments must be an object/);
   const failed = await callTool(server, "graph_guard_diff", { projectRoot: path.join(root, "missing") });
   assert.equal(failed.result.isError, true);
   assert.equal((await callTool(server, "graph_unknown", {})).error.code, -32602);
@@ -217,7 +221,7 @@ it("finishes in-flight requests and publishes the index when stdin ends", { time
 
 it("serves two instances on the same worktree at once", { timeout: 60_000 }, async () => {
   const root = project();
-  const servers = [startServer(root), startServer(root)];
+  const servers = [startServer(root, { GENTLE_GRAPH_TELEMETRY: "1" }), startServer(root, { GENTLE_GRAPH_TELEMETRY: "1" })];
   await Promise.all(servers.map(server => initialize(server)));
   const replies = await Promise.all(servers.map(server => callTool(server, "graph_guide", { intent: "add numbers for an invoice total" })));
   for (const reply of replies) {
@@ -226,4 +230,8 @@ it("serves two instances on the same worktree at once", { timeout: 60_000 }, asy
   }
   assert.deepEqual(await Promise.all(servers.map(server => server.close())), [0, 0]);
   assert.deepEqual(locks(root), []);
+  const events = fs.readFileSync(path.join(root, ".gentle-graph", "telemetry.jsonl"), "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(events.length, 2);
+  assert.equal(new Set(events.map(event => JSON.stringify([event.sessionId, event.callId]))).size, 2);
+  assert.ok(events.every(event => event.sessionId));
 });
