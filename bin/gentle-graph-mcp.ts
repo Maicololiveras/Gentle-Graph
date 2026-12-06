@@ -12,6 +12,28 @@ interface Schema {
   properties?: Record<string, Schema>;
 }
 
+type ToolArgs = {
+  intent: string;
+  symbol: string;
+  target: string;
+  domain: string;
+  entry: string;
+  guidance: string;
+  scope?: string;
+  includeSnippets?: boolean;
+  limit?: number;
+  depth?: number;
+  files?: string[];
+  projectRoot?: string;
+};
+
+interface Message {
+  jsonrpc?: unknown;
+  id?: unknown;
+  method?: unknown;
+  params?: { name?: unknown; arguments?: unknown; protocolVersion?: string; requestId?: unknown };
+}
+
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
 const VERSION: string = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const SESSION_ID = randomUUID();
@@ -70,7 +92,7 @@ function expected(schema: Schema): string {
   return "a " + schema.type;
 }
 
-function readArguments(schema: Schema, input: unknown): Record<string, any> {
+function readArguments(schema: Schema, input: unknown): ToolArgs {
   if (input !== undefined && input !== null && (typeof input !== "object" || Array.isArray(input))) throw new Error("arguments must be an object");
   const args = (input ?? {}) as Record<string, unknown>;
   const values: Record<string, unknown> = {};
@@ -83,7 +105,7 @@ function readArguments(schema: Schema, input: unknown): Record<string, any> {
     values[key] = value;
   }
   for (const key of schema.required ?? []) if (!(key in values)) throw new Error(key + " is required");
-  return values;
+  return values as ToolArgs;
 }
 
 function displayText(graph: Engine, tool: GraphTool, reply: QueryReply): string {
@@ -93,7 +115,7 @@ function displayText(graph: Engine, tool: GraphTool, reply: QueryReply): string 
   return reply.text;
 }
 
-async function query(graph: Engine, tool: GraphTool, args: Record<string, any>, root: string, signal: AbortSignal): Promise<QueryReply> {
+async function query(graph: Engine, tool: GraphTool, args: ToolArgs, root: string, signal: AbortSignal): Promise<QueryReply> {
   if (tool === "graph_guide") {
     const reply = await graph.sessionQueryDetails({ kind: "guide", term: args.intent, root, scope: args.scope, limit: args.limit, includeSnippets: args.includeSnippets }, signal);
     if (!reply.trace) return reply;
@@ -115,10 +137,10 @@ async function query(graph: Engine, tool: GraphTool, args: Record<string, any>, 
   return { text, mode: "diff", partial, cacheHit: null, indexed: reviewedCount, engineMs: workMs, bootMs: 0, workMs };
 }
 
-async function callTool(id: unknown, params: any) {
+async function callTool(id: unknown, params: Message["params"]) {
   const tool = TOOLS.find(candidate => candidate.name === params?.name);
   if (!tool) return failure(id, -32602, "Unknown tool: " + params?.name);
-  let args: Record<string, any>;
+  let args: ToolArgs;
   try {
     args = readArguments(tool.inputSchema, params.arguments);
   } catch (error) {
@@ -155,7 +177,7 @@ function failure(id: unknown, code: number, message: string) {
 }
 
 async function handle(line: string) {
-  let message: any;
+  let message: Message;
   try {
     message = JSON.parse(line);
   } catch {
