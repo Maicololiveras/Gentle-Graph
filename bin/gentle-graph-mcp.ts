@@ -173,7 +173,7 @@ async function handle(line: string) {
   try {
     switch (method) {
       case "initialize": return success(id, {
-        protocolVersion: PROTOCOL_VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0],
+        protocolVersion: PROTOCOL_VERSIONS.find(version => version <= params?.protocolVersion) ?? PROTOCOL_VERSIONS[0],
         capabilities: { tools: {} },
         serverInfo: { name: "gentle-graph", version: VERSION }
       });

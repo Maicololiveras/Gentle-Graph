@@ -42,9 +42,9 @@ function git(root: string, ...args: string[]) {
   execFileSync("git", ["-c", "user.name=Graph Test", "-c", "user.email=test@example.invalid", ...args], { cwd: root, stdio: "pipe", windowsHide: true });
 }
 
-const TEMPLATE = (() => {
+function template(sources: Record<string, string>) {
   const root = tempDir();
-  for (const [file, source] of Object.entries(SOURCES)) {
+  for (const [file, source] of Object.entries(sources)) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), source);
   }
@@ -52,11 +52,21 @@ const TEMPLATE = (() => {
   git(root, "add", ".");
   git(root, "commit", "-qm", "fixture");
   return root;
-})();
+}
 
-function project() {
+const TEMPLATE = template(SOURCES);
+const BILLING = template({
+  ...SOURCES,
+  "src/order.ts": 'import { invoiceTotal } from "./invoice";\n\nexport function orderTotal(invoices: number[][]) {\n  let total = 0;\n  for (const lines of invoices) total += invoiceTotal(lines);\n  return total;\n}\n',
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [
+    `src/billing/invoice-total-${i}.ts`,
+    `import { addNumbers } from "../math";\n\nexport function invoiceTotal${i}(lines: number[], fee: number) {\n  let total = fee;\n  for (const line of lines) {\n    total = addNumbers(total, line);\n  }\n  const rounded = Math.round(total * 100) / 100;\n  const withTax = addNumbers(rounded, rounded * 0.19);\n  return withTax > 1000 ? withTax * 0.95 : withTax;\n}\n`
+  ]))
+});
+
+function project(from = TEMPLATE) {
   const root = tempDir();
-  fs.cpSync(TEMPLATE, root, { recursive: true });
+  fs.cpSync(from, root, { recursive: true });
   return root;
 }
 
@@ -131,6 +141,7 @@ it("negotiates the legacy handshake and lets modern clients fall back to it", { 
   assert.deepEqual(legacy.result.serverInfo, { name: "gentle-graph", version: VERSION });
   assert.equal((await initialize(server, "2024-11-05")).result.protocolVersion, "2024-11-05");
   assert.equal((await initialize(server, "2099-01-01")).result.protocolVersion, "2025-11-25");
+  assert.equal((await initialize(server, "2025-03-26")).result.protocolVersion, "2024-11-05");
   assert.deepEqual((await server.request("ping")).result, {});
   assert.equal((await server.request("server/discover")).error.code, -32601);
   const parseError = server.next();
@@ -166,7 +177,7 @@ it("answers tools/call with the extension's output", { timeout: 120_000 }, async
   const server = startServer(project());
   await initialize(server);
   const edited = () => {
-    const root = project();
+    const root = project(BILLING);
     fs.writeFileSync(path.join(root, "src/math.ts"), "export function addNumbers(a: number, b: number) {\n  return b + a;\n}\n");
     return root;
   };
@@ -175,7 +186,11 @@ it("answers tools/call with the extension's output", { timeout: 120_000 }, async
     ["graph_inspect", { symbol: "addNumbers" }],
     ["graph_impact", { target: "addNumbers" }],
     ["graph_guard_diff", {}],
-    ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }]
+    ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }],
+    ["graph_guide", { intent: "add numbers for an invoice total", includeSnippets: true, limit: 3, scope: "src" }],
+    ["graph_inspect", { symbol: "addNumbers", depth: 2 }],
+    ["graph_impact", { target: "addNumbers", scope: "src" }],
+    ["graph_register_pattern", { domain: "billing", entry: "src/invoice.ts", guidance: "Total invoices with invoiceTotal.", files: ["src/invoice.ts", "src/math.ts"] }]
   ] as const) {
     const expected = await tools.get(name).execute("extension", { ...args, projectRoot: edited() });
     const reply = await callTool(server, name, { ...args, projectRoot: edited() });
