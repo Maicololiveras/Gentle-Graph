@@ -125,6 +125,7 @@ async function query(graph: Engine, tool: GraphTool, args: ToolArgs, root: strin
   if (tool === "graph_impact") return graph.sessionQueryDetails({ kind: "impact", term: args.target, scope: args.scope, root }, signal);
   if (tool === "graph_register_pattern") {
     const { graphRegisterPattern } = await import("../lib/gentle-graph/index.ts");
+    signal.throwIfAborted();
     const start = performance.now();
     const text = graph.formatPattern(graphRegisterPattern(args.domain, args.entry, args.guidance, args.files ?? [], root));
     const workMs = performance.now() - start;

@@ -291,7 +291,8 @@ it("stops a cancelled call and sends no reply for it", { timeout: 60_000 }, asyn
   const calls = [
     ["graph_guide", { intent: "add numbers for an invoice total" }],
     ["graph_inspect", { symbol: "addNumbers" }],
-    ["graph_impact", { target: "addNumbers" }]
+    ["graph_impact", { target: "addNumbers" }],
+    ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Cancelled pattern." }]
   ] as const;
   for (const [name, args] of calls) {
     server.send(JSON.stringify({ jsonrpc: "2.0", id: "cancel-" + name, method: "tools/call", params: { name, arguments: args } }));
@@ -303,4 +304,6 @@ it("stops a cancelled call and sends no reply for it", { timeout: 60_000 }, asyn
   assert.equal(stray, undefined);
   const events = fs.readFileSync(path.join(root, ".gentle-graph", "telemetry.jsonl"), "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
   for (const [name] of calls) assert.equal(events.find(event => event.callId === `mcp:"cancel-${name}"`)?.error, "AbortError", name);
+  const guide = path.join(root, ".gentle-graph", "guide.json");
+  assert.ok(!fs.existsSync(guide) || !fs.readFileSync(guide, "utf8").includes("Cancelled pattern."));
 });
