@@ -92,7 +92,7 @@ function startServer(cwd: string, extraEnv: Record<string, string> = {}) {
       resolve(message);
     } else unmatched.shift()?.(message);
   });
-  const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
+  const exited = new Promise<number | null>(resolve => child.once("close", code => resolve(code)));
   let nextId = 0;
   return {
     request(method: string, params?: unknown): Promise<any> {
@@ -136,6 +136,14 @@ it("negotiates the legacy handshake and lets modern clients fall back to it", { 
   const parseError = server.next();
   server.send("{not json");
   assert.deepEqual(await parseError, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+  const missingVersion = server.next();
+  server.send(JSON.stringify({ id: 50, method: "ping" }));
+  assert.deepEqual(await missingVersion, { jsonrpc: "2.0", id: 50, error: { code: -32600, message: "Invalid Request" } });
+  for (const id of [null, 1.5, { n: 1 }]) {
+    const invalidId = server.next();
+    server.send(JSON.stringify({ jsonrpc: "2.0", id, method: "ping" }));
+    assert.deepEqual(await invalidId, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }, JSON.stringify(id));
+  }
   assert.equal(await server.close(), 0);
 });
 
@@ -157,24 +165,22 @@ it("answers tools/call with the extension's output", { timeout: 120_000 }, async
   const tools = await extensionTools();
   const server = startServer(project());
   await initialize(server);
+  const edited = () => {
+    const root = project();
+    fs.writeFileSync(path.join(root, "src/math.ts"), "export function addNumbers(a: number, b: number) {\n  return b + a;\n}\n");
+    return root;
+  };
   for (const [name, args] of [
     ["graph_guide", { intent: "add numbers for an invoice total" }],
     ["graph_inspect", { symbol: "addNumbers" }],
-    ["graph_impact", { target: "addNumbers" }]
-  ] as const) {
-    const expected = await tools.get(name).execute("extension", { ...args, projectRoot: project() });
-    const reply = await callTool(server, name, { ...args, projectRoot: project() });
-    assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
-    assert.equal(reply.result.content[0].text, expected.content[0].text, name);
-  }
-  const root = project();
-  for (const [name, args] of [
+    ["graph_impact", { target: "addNumbers" }],
     ["graph_guard_diff", {}],
     ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }]
   ] as const) {
-    const reply = await callTool(server, name, { ...args, projectRoot: root });
+    const expected = await tools.get(name).execute("extension", { ...args, projectRoot: edited() });
+    const reply = await callTool(server, name, { ...args, projectRoot: edited() });
     assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
-    assert.ok(reply.result.content[0].text.length > 0, name);
+    assert.equal(reply.result.content[0].text, expected.content[0].text, name);
   }
   assert.equal(await server.close(), 0);
 });
@@ -224,6 +230,11 @@ it("serves two instances on the same worktree at once", { timeout: 60_000 }, asy
   const servers = [startServer(root, { GENTLE_GRAPH_TELEMETRY: "1" }), startServer(root, { GENTLE_GRAPH_TELEMETRY: "1" })];
   await Promise.all(servers.map(server => initialize(server)));
   const replies = await Promise.all(servers.map(server => callTool(server, "graph_guide", { intent: "add numbers for an invoice total" })));
+  replies.push(...await Promise.all(servers.map(server => {
+    const reply = server.next();
+    server.send(JSON.stringify({ jsonrpc: "2.0", id: "2", method: "tools/call", params: { name: "graph_guide", arguments: { intent: "add numbers for an invoice total" } } }));
+    return reply;
+  })));
   for (const reply of replies) {
     assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
     assert.match(reply.result.content[0].text, /src\/(math|invoice)\.ts/);
@@ -231,7 +242,23 @@ it("serves two instances on the same worktree at once", { timeout: 60_000 }, asy
   assert.deepEqual(await Promise.all(servers.map(server => server.close())), [0, 0]);
   assert.deepEqual(locks(root), []);
   const events = fs.readFileSync(path.join(root, ".gentle-graph", "telemetry.jsonl"), "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
-  assert.equal(events.length, 2);
-  assert.equal(new Set(events.map(event => JSON.stringify([event.sessionId, event.callId]))).size, 2);
+  assert.equal(events.length, 4);
+  assert.equal(new Set(events.map(event => JSON.stringify([event.sessionId, event.callId]))).size, 4);
   assert.ok(events.every(event => event.sessionId));
+});
+
+it("stops a cancelled call and sends no reply for it", { timeout: 60_000 }, async () => {
+  const root = project();
+  const server = startServer(root, { GENTLE_GRAPH_TELEMETRY: "1" });
+  await initialize(server);
+  let stray: unknown;
+  server.next().then(message => { stray = message; });
+  server.send(JSON.stringify({ jsonrpc: "2.0", id: "cancel-me", method: "tools/call", params: { name: "graph_guide", arguments: { intent: "add numbers for an invoice total" } } }));
+  server.send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "cancel-me", reason: "test" } }));
+  const after = await callTool(server, "graph_guide", { intent: "add numbers for an invoice total" });
+  assert.equal(after.result.isError, undefined, after.result.content[0].text);
+  assert.equal(await server.close(), 0);
+  assert.equal(stray, undefined);
+  const events = fs.readFileSync(path.join(root, ".gentle-graph", "telemetry.jsonl"), "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(events.find(event => event.callId === 'mcp:"cancel-me"')?.error, "AbortError");
 });

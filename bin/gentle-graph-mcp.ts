@@ -57,6 +57,7 @@ async function importEngine() {
 
 type Engine = Awaited<ReturnType<typeof importEngine>>;
 let engine: Promise<Engine> | undefined;
+const cancels = new Map<unknown, AbortController>();
 
 function matches(schema: Schema, value: unknown): boolean {
   if (schema.type === "array") return Array.isArray(value) && value.every(item => matches(schema.items!, item));
@@ -93,14 +94,14 @@ function displayText(graph: Engine, tool: GraphTool, reply: QueryReply): string 
   return reply.text;
 }
 
-async function query(graph: Engine, tool: GraphTool, args: Record<string, any>, root: string): Promise<QueryReply> {
+async function query(graph: Engine, tool: GraphTool, args: Record<string, any>, root: string, signal: AbortSignal): Promise<QueryReply> {
   if (tool === "graph_guide") {
-    const reply = await graph.sessionQueryDetails({ kind: "guide", term: args.intent, root, scope: args.scope, limit: args.limit, includeSnippets: args.includeSnippets });
+    const reply = await graph.sessionQueryDetails({ kind: "guide", term: args.intent, root, scope: args.scope, limit: args.limit, includeSnippets: args.includeSnippets }, signal);
     if (!reply.trace) return reply;
     return { ...reply, text: graph.formatPackedGuide(reply.text, reply.text, reply.publication, reply.trace, args.includeSnippets ? 3000 : 1199) };
   }
-  if (tool === "graph_inspect") return graph.sessionQueryDetails({ kind: "inspect", term: args.symbol, root, depth: args.depth });
-  if (tool === "graph_impact") return graph.sessionQueryDetails({ kind: "impact", term: args.target, scope: args.scope, root });
+  if (tool === "graph_inspect") return graph.sessionQueryDetails({ kind: "inspect", term: args.symbol, root, depth: args.depth }, signal);
+  if (tool === "graph_impact") return graph.sessionQueryDetails({ kind: "impact", term: args.target, scope: args.scope, root }, signal);
   if (tool === "graph_register_pattern") {
     const { graphRegisterPattern } = await import("../lib/gentle-graph/index.ts");
     const start = performance.now();
@@ -125,17 +126,24 @@ async function callTool(id: unknown, params: any) {
     return success(id, { content: [{ type: "text", text: "Invalid arguments for " + tool.name + ": " + (error as Error).message }], isError: true });
   }
   const root: string = args.projectRoot || process.env.GENTLE_WORKTREE_ROOT || process.cwd();
-  const graph = await (engine ??= importEngine());
-  const callId = "mcp:" + id;
-  const start = performance.now();
+  const controller = new AbortController();
+  cancels.set(id, controller);
   try {
-    const reply = await query(graph, tool.name, args, root);
-    const text = displayText(graph, tool.name, reply);
-    graph.writer.record(graph.queryEvent(tool.name, callId, root, SESSION_ID, null, performance.now() - start, { ...reply, text }));
-    return success(id, { content: [{ type: "text", text }] });
-  } catch (error) {
-    graph.writer.record(graph.queryEvent(tool.name, callId, root, SESSION_ID, null, performance.now() - start, undefined, error instanceof Error ? error.name : "Error"));
-    return success(id, { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true });
+    const graph = await (engine ??= importEngine());
+    const callId = "mcp:" + JSON.stringify(id);
+    const start = performance.now();
+    try {
+      const reply = await query(graph, tool.name, args, root, controller.signal);
+      const text = displayText(graph, tool.name, reply);
+      graph.writer.record(graph.queryEvent(tool.name, callId, root, SESSION_ID, null, performance.now() - start, { ...reply, text }));
+      return success(id, { content: [{ type: "text", text }] });
+    } catch (error) {
+      graph.writer.record(graph.queryEvent(tool.name, callId, root, SESSION_ID, null, performance.now() - start, undefined, error instanceof Error ? error.name : "Error"));
+      if (controller.signal.aborted) return undefined;
+      return success(id, { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true });
+    }
+  } finally {
+    cancels.delete(id);
   }
 }
 
@@ -154,8 +162,13 @@ async function handle(line: string) {
   } catch {
     return failure(null, -32700, "Parse error");
   }
-  if (!message || typeof message !== "object" || Array.isArray(message) || typeof message.method !== "string") return failure(null, -32600, "Invalid Request");
-  if (!("id" in message)) return undefined;
+  if (!message || typeof message !== "object" || Array.isArray(message)) return failure(null, -32600, "Invalid Request");
+  const validId = typeof message.id === "string" || Number.isInteger(message.id);
+  if (message.jsonrpc !== "2.0" || typeof message.method !== "string" || ("id" in message && !validId)) return failure(validId ? message.id : null, -32600, "Invalid Request");
+  if (!("id" in message)) {
+    if (message.method === "notifications/cancelled") cancels.get(message.params?.requestId)?.abort();
+    return undefined;
+  }
   const { id, method, params } = message;
   try {
     switch (method) {
