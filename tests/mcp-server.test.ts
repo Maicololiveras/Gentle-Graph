@@ -140,16 +140,25 @@ function callTool(server: ReturnType<typeof startServer>, name: string, args: Re
   return server.request("tools/call", { name, arguments: args });
 }
 
-it("negotiates the legacy handshake and lets modern clients fall back to it", { timeout: 60_000 }, async t => {
+it("negotiates each protocol version in a fresh server and rejects malformed requests", { timeout: 60_000 }, async t => {
   const sandbox = createSandbox(t);
-  const server = startServer(sandbox, project(sandbox));
-  const legacy = await initialize(server, "2025-06-18");
-  assert.equal(legacy.result.protocolVersion, "2025-06-18");
-  assert.deepEqual(legacy.result.capabilities, { tools: {} });
-  assert.deepEqual(legacy.result.serverInfo, { name: "gentle-graph", version: VERSION });
-  assert.equal((await initialize(server, "2024-11-05")).result.protocolVersion, "2024-11-05");
-  assert.equal((await initialize(server, "2099-01-01")).result.protocolVersion, "2025-11-25");
-  assert.equal((await initialize(server, "2025-03-26")).result.protocolVersion, "2024-11-05");
+  const root = project(sandbox);
+  for (const [requested, negotiated] of [
+    ["2025-11-25", "2025-11-25"],
+    ["2025-06-18", "2025-06-18"],
+    ["2024-11-05", "2024-11-05"],
+    ["2099-01-01", "2025-11-25"],
+    ["2025-03-26", "2024-11-05"]
+  ]) {
+    const fresh = startServer(sandbox, root);
+    const reply = await initialize(fresh, requested);
+    assert.equal(reply.result.protocolVersion, negotiated, requested);
+    assert.deepEqual(reply.result.capabilities, { tools: {} });
+    assert.deepEqual(reply.result.serverInfo, { name: "gentle-graph", version: VERSION });
+    assert.equal(await fresh.close(), 0);
+  }
+  const server = startServer(sandbox, root);
+  await initialize(server);
   assert.deepEqual((await server.request("ping")).result, {});
   assert.equal((await server.request("server/discover")).error.code, -32601);
   const parseError = server.next();
@@ -226,9 +235,10 @@ it("reports invalid arguments and engine failures as tool errors", { timeout: 60
   const missing = await callTool(server, "graph_inspect", {});
   assert.equal(missing.result.isError, true);
   assert.match(missing.result.content[0].text, /symbol/);
-  const notAnObject = await server.request("tools/call", { name: "graph_guard_diff", arguments: "projectRoot" });
-  assert.equal(notAnObject.result.isError, true);
-  assert.match(notAnObject.result.content[0].text, /arguments must be an object/);
+  for (const value of ["projectRoot", []]) {
+    const notAnObject = await server.request("tools/call", { name: "graph_guard_diff", arguments: value });
+    assert.deepEqual(notAnObject.error, { code: -32602, message: "Invalid arguments for graph_guard_diff: arguments must be an object" }, JSON.stringify(value));
+  }
   const failed = await callTool(server, "graph_guard_diff", { projectRoot: path.join(root, "missing") });
   assert.equal(failed.result.isError, true);
   assert.equal((await callTool(server, "graph_unknown", {})).error.code, -32602);

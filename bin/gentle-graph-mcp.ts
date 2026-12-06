@@ -93,7 +93,6 @@ function expected(schema: Schema): string {
 }
 
 function readArguments(schema: Schema, input: unknown): ToolArgs {
-  if (input !== undefined && input !== null && (typeof input !== "object" || Array.isArray(input))) throw new Error("arguments must be an object");
   const args = (input ?? {}) as Record<string, unknown>;
   const values: Record<string, unknown> = {};
   for (const [key, property] of Object.entries(schema.properties!)) {
@@ -141,9 +140,11 @@ async function query(graph: Engine, tool: GraphTool, args: ToolArgs, root: strin
 async function callTool(id: unknown, params: Message["params"]) {
   const tool = TOOLS.find(candidate => candidate.name === params?.name);
   if (!tool) return failure(id, -32602, "Unknown tool: " + params?.name);
+  const input = params.arguments;
+  if (input !== undefined && input !== null && (typeof input !== "object" || Array.isArray(input))) return failure(id, -32602, "Invalid arguments for " + tool.name + ": arguments must be an object");
   let args: ToolArgs;
   try {
-    args = readArguments(tool.inputSchema, params.arguments);
+    args = readArguments(tool.inputSchema, input);
   } catch (error) {
     return success(id, { content: [{ type: "text", text: "Invalid arguments for " + tool.name + ": " + (error as Error).message }], isError: true });
   }
