@@ -14,6 +14,16 @@ From this checkout, run `node scripts/setup-subagents.mjs` to install the shared
 
 See the [Gentle Shell setup and verification guide](docs/gentle-graph-integration.md) for subagent configuration and the expected tools.
 
+## Use from other MCP clients
+
+Agents outside Gentle Shell can call the same tools through a stdio MCP server. It needs Node.js 24 or later and no npm packages. To register it in Claude Code:
+
+```sh
+claude mcp add gentle-graph -- node /path/to/Gentle-Graph/bin/gentle-graph-mcp.ts
+```
+
+The server resolves the worktree from `projectRoot`, then `GENTLE_WORKTREE_ROOT`, then its working directory.
+
 ## Try the standalone engine
 
 With Git and Node.js 24 or later, run this command from the repository root. The standalone engine works before you install the Pi extension.

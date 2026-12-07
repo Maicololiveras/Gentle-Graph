@@ -8,5 +8,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["extensions/**/*.ts", "lib/**/*.ts", "tests/**/*.ts"]
+  "include": ["bin/**/*.ts", "extensions/**/*.ts", "lib/**/*.ts", "tests/**/*.ts"]
 }
