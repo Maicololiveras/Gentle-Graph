@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {parentPort} from "node:worker_threads";
 import {withFileLock} from "./store.ts";
+import {graphDir} from "./graph-dir.ts";
 import type {GraphTelemetryEvent} from "./telemetry.ts";
 
 parentPort.on("message", ({event,trace}:{event:GraphTelemetryEvent; trace?:string}) => {
@@ -10,7 +11,7 @@ parentPort.on("message", ({event,trace}:{event:GraphTelemetryEvent; trace?:strin
     if (trace) fs.appendFileSync(trace,JSON.stringify({id:event.callId,tool:event.tool,engineMs:event.engineMs})+"\n");
   } catch { /* Best effort. */ }
   try {
-    const dir = path.join(event.worktreeRoot,".gentle-graph");
+    const dir = graphDir(event.worktreeRoot);
     fs.mkdirSync(dir,{recursive:true});
     const file = path.join(dir,"telemetry.jsonl");
     const line = JSON.stringify(event)+"\n";

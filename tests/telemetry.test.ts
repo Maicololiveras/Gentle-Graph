@@ -31,6 +31,27 @@ it("captures nested and direct routes in details and preserves graph content", a
   } finally {await hooks.get("session_shutdown")();}
 });
 
+it("writes telemetry under GENTLE_GRAPH_DIR instead of the worktree",async t=>{
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),"graph-telemetry-dir-"));
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
+  const root=path.join(base,"worktree"), external=path.join(base,"cache"), childFile=path.join(base,"record.mjs");
+  fs.mkdirSync(root);
+  const api=new URL("../lib/gentle-graph/telemetry.ts",import.meta.url);
+  fs.writeFileSync(childFile,`
+    import {queryEvent,telemetryWriter} from ${JSON.stringify(api.href)};
+    const writer=telemetryWriter();
+    writer.record(queryEvent("graph_guide","1",process.argv[2],"s1",false,5));
+    await writer.close();`);
+  await execute(process.execPath,[childFile,root],{windowsHide:true,
+    env:{...process.env,GENTLE_GRAPH_TELEMETRY:"1",GENTLE_GRAPH_DIR:external}});
+  assert.deepEqual(fs.readdirSync(root),[]);
+  const [folder,...others]=fs.readdirSync(external);
+  assert.deepEqual(others,[]);
+  assert.deepEqual(fs.readdirSync(path.join(external,folder)),["telemetry.jsonl"]);
+  const rows=fs.readFileSync(path.join(external,folder,"telemetry.jsonl"),"utf8").trim().split("\n").map(s=>JSON.parse(s));
+  assert.deepEqual(rows.map(e=>[e.tool,e.worktreeRoot]),[["graph_guide",root]]);
+});
+
 it("rotates concurrent child logs and audits session, task and nested-call evidence once",async t=>{
   const base=fs.mkdtempSync(path.join(os.tmpdir(),"graph-audit-"));
   t.after(()=>fs.rmSync(base,{recursive:true,force:true}));

@@ -267,6 +267,34 @@ it("finishes in-flight requests and publishes the index when stdin ends", { time
   assert.equal(await restarted.close(), 0);
 });
 
+it("leaves a worktree without a guide untouched when GENTLE_GRAPH_DIR is set", { timeout: 120_000 }, async t => {
+  const sandbox = createSandbox(t);
+  const { ".gitignore": _, ...sources } = SOURCES;
+  const root = project(sandbox, sources);
+  const external = tempDir(sandbox);
+  const server = startServer(sandbox, root, { GENTLE_GRAPH_DIR: external });
+  await initialize(server);
+  const guide = async () => (await callTool(server, "graph_guide", { intent: "add numbers for an invoice total" })).result.content[0].text;
+  assert.doesNotMatch(await guide(), /Reuse addNumbers for totals/);
+  for (const [name, args] of [
+    ["graph_inspect", { symbol: "addNumbers" }],
+    ["graph_impact", { target: "addNumbers" }],
+    ["graph_guard_diff", {}],
+    ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }]
+  ] as const) {
+    const reply = await callTool(server, name, args);
+    assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
+  }
+  assert.match(await guide(), /Reuse addNumbers for totals/);
+  assert.equal(await server.close(), 0);
+  assert.equal(execFileSync("git", ["status", "--porcelain", "--ignored", "--untracked-files=all"], { cwd: root, encoding: "utf8", windowsHide: true }), "");
+  const [folder, ...others] = fs.readdirSync(external);
+  assert.deepEqual(others, []);
+  const files = fs.readdirSync(path.join(external, folder));
+  assert.ok(files.includes("guide.json"), files.join());
+  assert.ok(files.includes("index.json") || files.includes("index.sqlite"), files.join());
+});
+
 it("serves two instances on the same worktree at once", { timeout: 60_000 }, async t => {
   const sandbox = createSandbox(t);
   const root = project(sandbox);

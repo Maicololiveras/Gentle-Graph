@@ -1,6 +1,7 @@
 import {createRequire} from "node:module";
 import {SQL_FILE_THRESHOLD} from "./sqlite-backend.ts";
 import {sourceSurfaceRevision} from "./source-surface.ts";
+import {graphDir} from "./graph-dir.ts";
 import fs from "node:fs";
 import path from "node:path";
 import type {DatabaseSync, StatementSync} from "node:sqlite";
@@ -91,9 +92,9 @@ function supported(n:number){if(n>SCHEMA_VERSION)throw new Error("Unsupported fu
 function open(root:string,canCreate=false){
   const cached=sessions.get(root);
   if(cached){cached.idle?.refresh();sessions.delete(root);sessions.set(root,cached);return cached;}
-  if(!canCreate && !fs.existsSync(path.join(root,".gentle-graph","index.sqlite")))throw new Error("SQLite index does not exist");
+  if(!canCreate && !fs.existsSync(path.join(graphDir(root),"index.sqlite")))throw new Error("SQLite index does not exist");
   const {DatabaseSync}=require("node:sqlite") as typeof import("node:sqlite");
-  const s=new Store(new DatabaseSync(path.join(root,".gentle-graph","index.sqlite")));
+  const s=new Store(new DatabaseSync(path.join(graphDir(root),"index.sqlite")));
   try{
     s.db.exec("PRAGMA busy_timeout=5000");
     supported(version(s));
@@ -107,7 +108,7 @@ function open(root:string,canCreate=false){
       s.db.exec(schema);
       if(legacy){
         // Older versions used a JSON snapshot as the authority after a failed SQL save.
-        const json=path.join(root,".gentle-graph","index.json");
+        const json=path.join(graphDir(root),"index.json");
         const snapshot=fs.existsSync(json)?JSON.parse(fs.readFileSync(json,"utf8")) as GraphIndex:undefined;
         if(snapshot?.version===8 && snapshot.files){
           for(const node of Object.values(snapshot.files))put(s,node);
@@ -235,7 +236,7 @@ export function writeSqlIndex(root:string,index:GraphIndex,changed:Set<string>,p
 }
 export function searchSqlFiles(root:string,intent:string,limit=15):string[]{
   const words=intent.match(/[\p{L}\p{N}_]+/gu);
-  if(!words?.length || !fs.existsSync(path.join(root,".gentle-graph","index.sqlite")))return [];
+  if(!words?.length || !fs.existsSync(path.join(graphDir(root),"index.sqlite")))return [];
   const match=words.map(w=>'"'+w+'"*').join(" OR ");
   return open(root).sql("SELECT path FROM files_fts WHERE files_fts MATCH ? ORDER BY bm25(files_fts,5.0,3.0,1.0) LIMIT ?")
     .all(match,limit).map(r=>String(r.path));
