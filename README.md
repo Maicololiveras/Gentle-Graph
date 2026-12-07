@@ -10,7 +10,7 @@ Gentle Graph gives Gentle Shell agents a code map for each Git worktree. Ask whe
 gentle-shell install git:github.com/Maicololiveras/Gentle-Graph
 ```
 
-From this checkout, run `node scripts/setup-subagents.mjs` to install the shared subagent overlay. Use `--config-home <dir>` to select a config home; `--force` replaces a customized overlay.
+Start a fresh Gentle Shell session. When the extension loads, it sets up the shared tools for explore, worker and verify. Existing overlays are preserved.
 
 See the [Gentle Shell setup and verification guide](docs/gentle-graph-integration.md) for subagent configuration and the expected tools.
 

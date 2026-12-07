@@ -1,10 +1,16 @@
 # Install Gentle Graph in Gentle Shell
 
+Run `gentle-shell install git:github.com/Maicololiveras/Gentle-Graph` and open a fresh session in the project you want to analyze. The extension creates the shared subagent overlay in the Shell config home on first load. Project tool settings take precedence. For manual repair, the installed package includes `scripts/setup-subagents.mjs`.
+
+## Manual host-checkout integration
+
 These steps describe native integration with `Gentleman-Programming/gentle-shell` at `c9b59ea`. The **host checkout** loads the extension. The **project worktree** is the source tree you want agents to analyze. They can be different repositories.
 
 1. Copy the following paths from Gentle Graph into the same locations in the host checkout. The host provides Pi, TypeBox and `lib/append-system-prompt.ts`.
 
    ```text
+   .pi/gentle-ai/tools.json
+   lib/subagent-overlay.mjs
    lib/gentle-graph/
    extensions/gentle-graph.ts
    skills/gentle-graph/
@@ -12,7 +18,7 @@ These steps describe native integration with `Gentleman-Programming/gentle-shell
    tests/gentle-graph.test.ts
    ```
 
-2. In the project worktree, merge the entries from the [tool overlay](../.pi/gentle-ai/tools.json) into `.pi/gentle-ai/tools.json`. Preserve existing agent rules. For a shared installation, place the overlay at `<configHome>/agent-overlays.d/gentle-graph.json`. Project settings have higher priority.
+2. The extension installs the shared overlay on load. To customize a single project, edit its `.pi/gentle-ai/tools.json`.
 3. Add the following entries to the project’s `.gitignore`. Teams can track `.gentle-graph/guide.json` to share reuse patterns.
 
    ```gitignore

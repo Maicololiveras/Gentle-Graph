@@ -48,3 +48,23 @@ test('custom overlay is preserved unless explicitly forced', t => {
   const r=run('--config-home',dir); assert.equal(r.status,1); assert.match(r.stderr,/--force/); assert.equal(fs.readFileSync(target(dir),'utf8'),'custom');
   check(dir,'--config-home',dir,'--force');
 });
+
+test('loading the package extension provisions child tools and respects an existing overlay', async t => {
+  const {dir,target}=fixture(t);
+  const previousHome=process.env.GENTLE_PI_CONFIG_HOME;
+  const previousPrefix=process.env.GENTLE_SHELL_PREFIX;
+  process.env.GENTLE_PI_CONFIG_HOME=dir;
+  delete process.env.GENTLE_SHELL_PREFIX;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GENTLE_PI_CONFIG_HOME;
+    else process.env.GENTLE_PI_CONFIG_HOME=previousHome;
+    if (previousPrefix !== undefined) process.env.GENTLE_SHELL_PREFIX=previousPrefix;
+  });
+  const {default:register}=await import('../extensions/gentle-graph.ts');
+  const host={registerTool() {}, on() {}} as unknown as Parameters<typeof register>[0];
+  register(host);
+  assert.deepEqual(JSON.parse(fs.readFileSync(target(dir),'utf8')),overlay);
+  fs.writeFileSync(target(dir),'{}');
+  register(host);
+  assert.equal(fs.readFileSync(target(dir),'utf8'),'{}');
+});
