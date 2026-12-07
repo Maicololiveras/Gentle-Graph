@@ -1,3 +1,4 @@
+import {activeShellConfigHome, installSubagentOverlay} from "../lib/subagent-overlay.mjs";
 import {sessionQueryDetails,closeQuerySessions,type QueryReply} from "../lib/gentle-graph/query-session.ts";
 import {queryEvent,telemetryWriter,type GraphTool} from "../lib/gentle-graph/telemetry.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -67,6 +68,14 @@ export function graphLoadout(name:string){
 }
 
 export default function gentleGraphExtension(pi: ExtensionAPI) {
+  pi.on("session_start", () => {
+    try {
+      const configHome = activeShellConfigHome(pi.getAllTools());
+      if (configHome) installSubagentOverlay({configHome, automatic:true});
+    } catch (error) {
+      console.warn("Gentle Graph could not configure subagent tools:", error.message);
+    }
+  });
   const writer = telemetryWriter();
   const routes = new Map<string, {name:string; via:boolean | null}>();
   pi.on("tool_execution_start", event => {

@@ -1,10 +1,48 @@
 # Install Gentle Graph in Gentle Shell
 
+Install the package once:
+
+```sh
+gentle-shell install git:github.com/Maicololiveras/Gentle-Graph
+```
+
+Open a fresh Gentle Shell session in the repository you want to explore. On first load, the extension creates `<configHome>/agent-overlays.d/gentle-graph.json` if it is missing. Projects using the same Shell configuration share this overlay. This also applies to gp-p and stable when both use the same directory. Separate configuration directories have independent overlays.
+
+An existing overlay is preserved, and project rules in `.pi/gentle-ai/tools.json` take precedence. Create project rules only when a project needs an override. The shared overlay grants tools by subagent role. Model routing belongs in `profiles.json`. Workflow phases such as `exploring` and `checking` require a separate host contract.
+
+## Verify the installation
+
+In Gentle Graph's own checkout, ask an agent: “Use graph_inspect to locate syncGraphIndex and report its source path.” In another repository, substitute a symbol you know exists. Check the returned file and line range. With codemode available, `graph_guide` remains directly declared. The other graph tools can be invoked through codemode, for example as `tools.graph_inspect`. Hosts without that loadout feature can expose them directly.
+
+The shared overlay adds the following tools on a fresh installation.
+
+| Subagent | Tools added |
+| --- | --- |
+| `gentle-ai-explore` | `graph_guide`, `graph_inspect`, `graph_impact` |
+| `gentle-ai-worker` | `graph_guide`, `graph_inspect`, `graph_impact`, `graph_register_pattern` |
+| `gentle-ai-verify` | `graph_inspect`, `graph_impact`, `graph_guard_diff` |
+
+To verify delegation, ask Gentle Shell to delegate the symbol lookup to explore. In the child transcript, look for the `graph_inspect` call (directly or through codemode) and its returned source location. A tool declaration alone shows availability.
+
+After the module rows, `graph_guide` suggests one executable `read` of the first published coordinate. In a child, source fingerprints take priority over related-test hints and optional guide prose within the same response byte limit.
+
+The extension resolves the project root in this order: explicit `projectRoot`, the Pi session’s working directory, `GENTLE_WORKTREE_ROOT`, then the process working directory. If a caller or test looks unexpected, first check the active worktree and inspect the cited lines.
+
+## Troubleshoot missing subagent tools
+
+Automatic setup uses the configuration directory resolved by the installed Gentle Shell package that registered the session’s dispatch tool. In plain Pi or when that host cannot be identified, use the manual setup command with an explicit absolute configuration directory.
+
+If a fresh session reports “Gentle Graph could not configure subagent tools”, check that the active Shell config home is writable. If the shared file already exists, inspect its role entries and any project overrides. For manual repair, run `node scripts/setup-subagents.mjs` from the installed Gentle Graph package directory. Use `--config-home <dir>` to target a specific home. Use `--force` only when you intend to replace a customized shared file with the package defaults.
+
+## Manual host-checkout integration
+
 These steps describe native integration with `Gentleman-Programming/gentle-shell` at `c9b59ea`. The **host checkout** loads the extension. The **project worktree** is the source tree you want agents to analyze. They can be different repositories.
 
 1. Copy the following paths from Gentle Graph into the same locations in the host checkout. The host provides Pi, TypeBox and `lib/append-system-prompt.ts`.
 
    ```text
+   .pi/gentle-ai/tools.json
+   lib/subagent-overlay.mjs
    lib/gentle-graph/
    extensions/gentle-graph.ts
    skills/gentle-graph/
@@ -12,7 +50,7 @@ These steps describe native integration with `Gentleman-Programming/gentle-shell
    tests/gentle-graph.test.ts
    ```
 
-2. In the project worktree, merge the entries from the [tool overlay](../.pi/gentle-ai/tools.json) into `.pi/gentle-ai/tools.json`. Preserve existing agent rules. For a shared installation, place the overlay at `<configHome>/agent-overlays.d/gentle-graph.json`. Project settings have higher priority.
+2. The extension installs the shared overlay on load. To customize a single project, edit its `.pi/gentle-ai/tools.json`.
 3. Add the following entries to the project’s `.gitignore`. Teams can track `.gentle-graph/guide.json` to share reuse patterns.
 
    ```gitignore
@@ -24,20 +62,6 @@ These steps describe native integration with `Gentleman-Programming/gentle-shell
    ```
 
 4. Run `pnpm typecheck`, `pnpm run check:runtime-modules` and `pnpm test` from the host checkout. Start a fresh Gentle Shell session in the project worktree.
-
-## Verify the installation
-
-In Gentle Graph's own checkout, ask an agent: “Use graph_inspect to locate syncGraphIndex and report its source path.” In another repository, substitute a symbol you know exists. Check the returned file and line range. With codemode available, `graph_guide` remains directly declared. The other graph tools can be invoked through codemode, for example as `tools.graph_inspect`. Hosts without that loadout feature can expose them directly.
-
-| Agent role in the supplied overlay | Tools added |
-| --- | --- |
-| `explore`, `jd-fix-agent`, `gentle-ai-explore` | Guide, inspect, impact |
-| `worker`, `gentle-ai-worker` | Guide, inspect, impact, register pattern |
-| `verify`, `jd-judge-a`, `jd-judge-b`, `gentle-ai-verify` | Inspect, impact |
-
-After the module rows, `graph_guide` suggests one executable `read` of the first published coordinate. In a child, source fingerprints take priority over related-test hints and optional guide prose within the same response byte limit.
-
-The extension resolves the project root in this order: explicit `projectRoot`, the Pi session’s working directory, `GENTLE_WORKTREE_ROOT`, then the process working directory. If a caller or test looks unexpected, first check the active worktree and inspect the cited lines.
 
 ## Audit subagent use
 

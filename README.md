@@ -10,9 +10,9 @@ Gentle Graph gives Gentle Shell agents a code map for each Git worktree. Ask whe
 gentle-shell install git:github.com/Maicololiveras/Gentle-Graph
 ```
 
-From this checkout, run `node scripts/setup-subagents.mjs` to install the shared subagent overlay. Use `--config-home <dir>` to select a config home; `--force` replaces a customized overlay.
+Open a fresh Gentle Shell session in the project you want to explore and ask a code question, such as “Where is this feature implemented, and which tests cover it?” Once the active Gentle Shell host confirms its configuration directory, the first session configures its tools for the explore, worker and verify subagents. The graph index updates when queried. You can skip the manual clone, per-project init and JSON setup.
 
-See the [Gentle Shell setup and verification guide](docs/gentle-graph-integration.md) for subagent configuration and the expected tools.
+To check which tools a child actually used, follow the [subagent verification guide](docs/gentle-graph-integration.md#verify-the-installation).
 
 ## Use from other MCP clients
 

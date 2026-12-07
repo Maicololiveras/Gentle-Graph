@@ -60,3 +60,5 @@ jobs:
           GENTLE_GRAPH_PROFILE: "1"
       - name: Check pinned Desktop RPC dispatch and contract
         run: node scripts/check-rpc-literal.mjs benchmark-host
+      - name: Verify shared subagent tools in two repositories offline
+        run: node scripts/check-first-session.mjs benchmark-host
