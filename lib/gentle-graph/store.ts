@@ -6,10 +6,10 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { ArchGuideStore, CodeSymbol, GraphIndex } from "./types.ts";
+import {graphDir,guideFile} from "./graph-dir.ts";
+export {GRAPH_DIR,GUIDE_FILE} from "./graph-dir.ts";
 
-export const GRAPH_DIR = ".gentle-graph";
 export const INDEX_FILE = "index.json";
-export const GUIDE_FILE = "guide.json";
 
 const memoryIndexCache = new Map<string, GraphIndex>();
 
@@ -114,7 +114,7 @@ export function queryLookup(index:GraphIndex){
 export function invalidateLookup(index:GraphIndex){states.delete(index);}
 
 function ensureGraphDir(projectRoot: string): string {
-  const dir = path.join(projectRoot, GRAPH_DIR);
+  const dir = graphDir(projectRoot);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -132,7 +132,7 @@ export function jsonOnly(root:string){
   return process.env.GENTLE_GRAPH_STORE==="json" || /^(?:\\\\|\/\/)/.test(root);
 }
 function hasSql(root:string){
-  return !jsonOnly(root) && fs.existsSync(path.join(root,GRAPH_DIR,"index.sqlite"));
+  return !jsonOnly(root) && fs.existsSync(path.join(graphDir(root),"index.sqlite"));
 }
 export function searchIndexedFiles(root:string,intent:string,limit=15){
   return hasSql(root)?sqliteBackend().searchSqlFiles(root,intent,limit):undefined;
@@ -142,7 +142,7 @@ function jsonStamp(file:string){
   return stat ? "json:"+stat.mtimeNs+":"+stat.size+":"+stat.ino : "absent";
 }
 export function indexStamp(root:string){
-  return hasSql(root)?"sql:"+sqliteBackend().sqlVersion(root):jsonStamp(path.join(root,GRAPH_DIR,INDEX_FILE));
+  return hasSql(root)?"sql:"+sqliteBackend().sqlVersion(root):jsonStamp(path.join(graphDir(root),INDEX_FILE));
 }
 export function loadGraphIndex(projectRoot:string):GraphIndex{
   const root=path.resolve(projectRoot);
@@ -161,7 +161,7 @@ export function loadGraphIndex(projectRoot:string):GraphIndex{
   let index:GraphIndex;
   if(stamp.startsWith("sql:"))index=sqliteBackend().readSqlIndex(root);
   else if(stamp!=="absent"){
-    try{const data=JSON.parse(fs.readFileSync(path.join(root,GRAPH_DIR,INDEX_FILE),"utf8"));if(data.version===8 && data.files)index=data;}
+    try{const data=JSON.parse(fs.readFileSync(path.join(graphDir(root),INDEX_FILE),"utf8"));if(data.version===8 && data.files)index=data;}
     catch{/* Rebuild an unreadable JSON cache on the next query. */}
   }
   index??={version:8,projectRoot:root,updatedAt:new Date(0).toISOString(),files:{}};
@@ -182,7 +182,7 @@ export function flushGraphWrites(root:string,idleMs=0,onPublished?:(stamp:string
   const index=batch.index;
   if(idleMs>0 && process.platform==="win32" && !jsonOnly(root) && stamps.get(root)==="absent" &&
       Object.keys(index.files).length<=SQL_FILE_THRESHOLD){
-    const dir=path.join(root,GRAPH_DIR),file=path.join(dir,INDEX_FILE);
+    const dir=graphDir(root),file=path.join(dir,INDEX_FILE);
     const tmp=file+"."+randomUUID()+".tmp";
     index.projectRoot=root;
     index.updatedAt=new Date().toISOString();
@@ -222,14 +222,15 @@ export function saveGraphIndex(projectRoot:string,index:GraphIndex,changed:Set<s
   for(const file of changed)batch.files.add(file);
 }
 function persistIndex(projectRoot:string,index:GraphIndex,changed:Set<string>){
-  const root=path.resolve(projectRoot),dir=path.join(root,GRAPH_DIR),file=path.join(dir,INDEX_FILE);
+  const root=path.resolve(projectRoot),dir=graphDir(root),file=path.join(dir,INDEX_FILE);
   index.projectRoot=root;index.updatedAt=new Date().toISOString();
   // On a new Windows checkout publish the directory with its completed
   // index in one rename. Windows refuses to replace an existing directory;
   // a concurrent publisher or guide writer takes the locked merge path.
   if(process.platform==="win32" && !jsonOnly(root) && stamps.get(root)==="absent" &&
       !fs.existsSync(dir) && Object.keys(index.files).length<=SQL_FILE_THRESHOLD){
-    const staging=fs.mkdtempSync(path.join(root,".gentle-graph-init-"));
+    fs.mkdirSync(path.dirname(dir),{recursive:true});
+    const staging=fs.mkdtempSync(dir+"-init-");
     let published=false;
     try{
       const snapshot=path.join(staging,INDEX_FILE);
@@ -293,7 +294,7 @@ function persistIndex(projectRoot:string,index:GraphIndex,changed:Set<string>){
 }
 
 export function loadArchGuide(projectRoot: string): ArchGuideStore {
-  const filePath = path.join(path.resolve(projectRoot), GRAPH_DIR, GUIDE_FILE);
+  const filePath = guideFile(path.resolve(projectRoot));
   if (fs.existsSync(filePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as ArchGuideStore;
@@ -308,8 +309,8 @@ export function loadArchGuide(projectRoot: string): ArchGuideStore {
 }
 
 export function updateArchGuide(root: string, edit: (guide: ArchGuideStore) => void): void {
-  const dir=path.join(path.resolve(root),GRAPH_DIR);
-  const file=path.join(dir,GUIDE_FILE);
+  const file=guideFile(path.resolve(root));
+  const dir=path.dirname(file);
   function snapshot(){
     try{return fs.readFileSync(file,"utf8");}
     catch(e){if(e.code!=="ENOENT")throw e;return "";}
@@ -325,7 +326,7 @@ export function updateArchGuide(root: string, edit: (guide: ArchGuideStore) => v
   const original=snapshot();
   const proposal=changed(original);
   if(!proposal)return;
-  ensureGraphDir(path.resolve(root));
+  fs.mkdirSync(dir,{recursive:true});
   withFileLock(path.join(dir,"guide.lock"),()=>{
     const latest=snapshot();
     const next=latest===original?proposal:changed(latest);

@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import {writeAtomic,withFileLock} from "./atomic-json.ts";
+import {graphDir} from "./graph-dir.ts";
 
 export function profileData(root:string) {
   try {
-    const file=path.join(root,".gentle-graph/profile.json");
+    const file=path.join(graphDir(root),"profile.json");
     const stat=fs.lstatSync(file,{throwIfNoEntry:false});
     if(!stat?.isFile() || stat.size>1024*1024)return {};
     const data=JSON.parse(fs.readFileSync(file,"utf8"));
@@ -14,7 +15,7 @@ export function profileData(root:string) {
 
 // Independent workers update different sections of the same derived cache.
 export function updateProfile(root:string, fields:Record<string,unknown>){
-  const dir=path.join(root,".gentle-graph");
+  const dir=graphDir(root);
   try{
     fs.mkdirSync(dir,{recursive:true});
     withFileLock(path.join(dir,"profile.lock"),()=>{
