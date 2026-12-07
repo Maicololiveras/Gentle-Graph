@@ -28,6 +28,8 @@ The extension resolves the project root in this order: explicit `projectRoot`, t
 
 ## Troubleshoot missing subagent tools
 
+Automatic setup uses the configuration directory resolved by the installed Gentle Shell package that registered the session’s dispatch tool. In plain Pi or when that host cannot be identified, use the manual setup command with an explicit absolute configuration directory.
+
 If a fresh session reports “Gentle Graph could not configure subagent tools”, check that the active Shell config home is writable. If the shared file already exists, inspect its role entries and any project overrides. For manual repair, run `node scripts/setup-subagents.mjs` from the installed Gentle Graph package directory. Use `--config-home <dir>` to target a specific home. Use `--force` only when you intend to replace a customized shared file with the package defaults.
 
 ## Manual host-checkout integration

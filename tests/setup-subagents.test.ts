@@ -49,22 +49,45 @@ test('custom overlay is preserved unless explicitly forced', t => {
   check(dir,'--config-home',dir,'--force');
 });
 
-test('loading the package extension provisions child tools and respects an existing overlay', async t => {
+test('automatic setup writes only the active host home and tolerates an unusable directory', async t => {
   const {dir,target}=fixture(t);
-  const previousHome=process.env.GENTLE_PI_CONFIG_HOME;
-  const previousPrefix=process.env.GENTLE_SHELL_PREFIX;
-  process.env.GENTLE_PI_CONFIG_HOME=dir;
-  delete process.env.GENTLE_SHELL_PREFIX;
-  t.after(() => {
-    if (previousHome === undefined) delete process.env.GENTLE_PI_CONFIG_HOME;
-    else process.env.GENTLE_PI_CONFIG_HOME=previousHome;
-    if (previousPrefix !== undefined) process.env.GENTLE_SHELL_PREFIX=previousPrefix;
-  });
   const {default:register}=await import('../extensions/gentle-graph.ts');
-  const host={registerTool() {}, on() {}} as unknown as Parameters<typeof register>[0];
-  register(host);
-  assert.deepEqual(JSON.parse(fs.readFileSync(target(dir),'utf8')),overlay);
-  fs.writeFileSync(target(dir),'{}');
-  register(host);
-  assert.equal(fs.readFileSync(target(dir),'utf8'),'{}');
+  const hostRoot=path.join(dir,'host');
+  fs.mkdirSync(path.join(hostRoot,'runtime'),{recursive:true});
+  fs.writeFileSync(path.join(hostRoot,'package.json'),'{"name":"gentle-pi"}');
+  const configHome=path.join(dir,'active');
+  fs.writeFileSync(path.join(hostRoot,'runtime/gentle-shell-bundled.mjs'),
+    'export const resolveGentlePiConfigHome = () => '+JSON.stringify(configHome));
+  const dispatch={name:'subagent_run',sourceInfo:{scope:'user',origin:'package',path:path.join(hostRoot,'extensions','gentle-agents.ts')}};
+  const registered:string[]=[];
+  let start:() => void;
+  let tools:typeof dispatch[]=[];
+  register({
+    on(event,handler){if(event==='session_start') start=handler;},
+    registerTool(tool){registered.push(tool.name);},
+    getAllTools(){return tools;},
+  } as unknown as Parameters<typeof register>[0]);
+  start();
+  assert.equal(fs.existsSync(configHome),false);
+  tools=[dispatch];
+  start();
+  assert.deepEqual(JSON.parse(fs.readFileSync(target(configHome),'utf8')),overlay);
+  fs.writeFileSync(target(configHome),'{}');
+  start();
+  assert.equal(fs.readFileSync(target(configHome),'utf8'),'{}');
+  fs.rmSync(configHome,{recursive:true});
+  t.mock.method(fs,'mkdirSync',()=>{throw Object.assign(new Error('Permission denied'),{code:'EACCES'});});
+  const warning=t.mock.method(console,'warn',()=>{});
+  start();
+  assert.equal(warning.mock.callCount(),1);
+  assert.ok(registered.includes('graph_guide') && registered.includes('graph_inspect'));
+});
+
+test('automatic provisioning rejects relative and traversing homes before mkdir', async t => {
+  const {dir}=fixture(t);
+  const {installSubagentOverlay}=await import('../lib/subagent-overlay.mjs');
+  for (const configHome of ['relative-home',dir+path.sep+'absent'+path.sep+'..'+path.sep+'target']) {
+    installSubagentOverlay({configHome,automatic:true});
+  }
+  assert.deepEqual(fs.readdirSync(dir),[]);
 });
