@@ -1,6 +1,34 @@
 # Install Gentle Graph in Gentle Shell
 
-Run `gentle-shell install git:github.com/Maicololiveras/Gentle-Graph` and open a fresh session in the project you want to analyze. The extension creates the shared subagent overlay in the Shell config home on first load. Project tool settings take precedence. For manual repair, the installed package includes `scripts/setup-subagents.mjs`.
+Install the package once:
+
+```sh
+gentle-shell install git:github.com/Maicololiveras/Gentle-Graph
+```
+
+Open a fresh Gentle Shell session in the repository you want to explore. On first load, the extension creates `<configHome>/agent-overlays.d/gentle-graph.json` if it is missing. Sessions sharing that config home can use it across projects. An existing overlay is preserved, and project rules in `.pi/gentle-ai/tools.json` take precedence.
+
+## Verify the installation
+
+In Gentle Graph's own checkout, ask an agent: “Use graph_inspect to locate syncGraphIndex and report its source path.” In another repository, substitute a symbol you know exists. Check the returned file and line range. With codemode available, `graph_guide` remains directly declared. The other graph tools can be invoked through codemode, for example as `tools.graph_inspect`. Hosts without that loadout feature can expose them directly.
+
+The shared overlay adds the following tools on a fresh installation.
+
+| Subagent | Tools added |
+| --- | --- |
+| `gentle-ai-explore` | `graph_guide`, `graph_inspect`, `graph_impact` |
+| `gentle-ai-worker` | `graph_guide`, `graph_inspect`, `graph_impact`, `graph_register_pattern` |
+| `gentle-ai-verify` | `graph_inspect`, `graph_impact`, `graph_guard_diff` |
+
+To verify delegation, ask Gentle Shell to delegate the symbol lookup to explore. In the child transcript, look for the `graph_inspect` call (directly or through codemode) and its returned source location. A tool declaration alone shows availability.
+
+After the module rows, `graph_guide` suggests one executable `read` of the first published coordinate. In a child, source fingerprints take priority over related-test hints and optional guide prose within the same response byte limit.
+
+The extension resolves the project root in this order: explicit `projectRoot`, the Pi session’s working directory, `GENTLE_WORKTREE_ROOT`, then the process working directory. If a caller or test looks unexpected, first check the active worktree and inspect the cited lines.
+
+## Troubleshoot missing subagent tools
+
+If a fresh session reports “Gentle Graph could not configure subagent tools”, check that the active Shell config home is writable. If the shared file already exists, inspect its role entries and any project overrides. For manual repair, run `node scripts/setup-subagents.mjs` from the installed Gentle Graph package directory. Use `--config-home <dir>` to target a specific home. Use `--force` only when you intend to replace a customized shared file with the package defaults.
 
 ## Manual host-checkout integration
 
@@ -30,20 +58,6 @@ These steps describe native integration with `Gentleman-Programming/gentle-shell
    ```
 
 4. Run `pnpm typecheck`, `pnpm run check:runtime-modules` and `pnpm test` from the host checkout. Start a fresh Gentle Shell session in the project worktree.
-
-## Verify the installation
-
-In Gentle Graph's own checkout, ask an agent: “Use graph_inspect to locate syncGraphIndex and report its source path.” In another repository, substitute a symbol you know exists. Check the returned file and line range. With codemode available, `graph_guide` remains directly declared. The other graph tools can be invoked through codemode, for example as `tools.graph_inspect`. Hosts without that loadout feature can expose them directly.
-
-| Agent role in the supplied overlay | Tools added |
-| --- | --- |
-| `explore`, `jd-fix-agent`, `gentle-ai-explore` | Guide, inspect, impact |
-| `worker`, `gentle-ai-worker` | Guide, inspect, impact, register pattern |
-| `verify`, `jd-judge-a`, `jd-judge-b`, `gentle-ai-verify` | Inspect, impact |
-
-After the module rows, `graph_guide` suggests one executable `read` of the first published coordinate. In a child, source fingerprints take priority over related-test hints and optional guide prose within the same response byte limit.
-
-The extension resolves the project root in this order: explicit `projectRoot`, the Pi session’s working directory, `GENTLE_WORKTREE_ROOT`, then the process working directory. If a caller or test looks unexpected, first check the active worktree and inspect the cited lines.
 
 ## Audit subagent use
 
