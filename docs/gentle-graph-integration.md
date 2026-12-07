@@ -6,7 +6,9 @@ Install the package once:
 gentle-shell install git:github.com/Maicololiveras/Gentle-Graph
 ```
 
-Open a fresh Gentle Shell session in the repository you want to explore. On first load, the extension creates `<configHome>/agent-overlays.d/gentle-graph.json` if it is missing. Sessions sharing that config home can use it across projects. An existing overlay is preserved, and project rules in `.pi/gentle-ai/tools.json` take precedence.
+Open a fresh Gentle Shell session in the repository you want to explore. On first load, the extension creates `<configHome>/agent-overlays.d/gentle-graph.json` if it is missing. Projects using the same Shell configuration share this overlay. This also applies to gp-p and stable when both use the same directory. Separate configuration directories have independent overlays.
+
+An existing overlay is preserved, and project rules in `.pi/gentle-ai/tools.json` take precedence. Create project rules only when a project needs an override. The shared overlay grants tools by subagent role. Model routing belongs in `profiles.json`. Workflow phases such as `exploring` and `checking` require a separate host contract.
 
 ## Verify the installation
 

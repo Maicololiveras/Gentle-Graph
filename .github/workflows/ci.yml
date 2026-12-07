@@ -55,10 +55,10 @@ jobs:
           repository: Gentleman-Programming/gentle-shell
           ref: c9b59eab57a56224c76b99e1caa9bb94cb113dc8
           path: benchmark-host
-      - name: Verify first-session subagent graph use offline
-        run: node scripts/check-first-session.mjs benchmark-host
       - run: node scripts/bench-queries.mjs benchmark-host
         env:
           GENTLE_GRAPH_PROFILE: "1"
       - name: Check pinned Desktop RPC dispatch and contract
         run: node scripts/check-rpc-literal.mjs benchmark-host
+      - name: Verify shared subagent tools in two repositories offline
+        run: node scripts/check-first-session.mjs benchmark-host
