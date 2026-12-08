@@ -9,6 +9,9 @@ import { listWorkspaceFiles } from "../lib/gentle-graph/indexer.ts";
 import { graphGuide } from "../lib/gentle-graph/index.ts";
 import { loadGraphIndex } from "../lib/gentle-graph/store.ts";
 
+// Cold samples clear the index inside the fixture.
+delete process.env.GENTLE_GRAPH_DIR;
+
 if (process.argv[2] === "--sample") {
   const root = process.argv[3];
   const start = performance.now();

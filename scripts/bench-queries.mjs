@@ -4,6 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import {sessionQueryDetails,closeQuerySessions} from "../lib/gentle-graph/query-session.ts";
 
+// Each checkout keeps its index inside the fixture, as in CI.
+delete process.env.GENTLE_GRAPH_DIR;
+
 const repository=path.resolve(process.argv[2] ?? ".");
 // Keep the object database and its disposable checkouts on the same volume,
 // just as they are in a normal clone. Windows runners can put TEMP on C:
