@@ -334,7 +334,7 @@ export function updateArchGuide(root: string, edit: (guide: ArchGuideStore) => v
     if(!next)return;
     try{fs.accessSync(file,fs.constants.W_OK);}
     catch(e){
-      if(e.code==="EACCES"||e.code==="EPERM"||e.code==="EROFS")throw new Error("Guide is read-only: "+file);
+      if(["EROFS","EACCES","EPERM"].includes(e.code))throw new Error("Guide is read-only: "+file);
       if(e.code!=="ENOENT")throw e;
     }
     writeAtomic(file,next);
