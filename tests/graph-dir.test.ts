@@ -5,7 +5,7 @@ import path from "node:path";
 import { it, type TestContext } from "node:test";
 import { graphGuide, graphRegisterPattern, graphStatus } from "../lib/gentle-graph/index.ts";
 import { graphDir } from "../lib/gentle-graph/graph-dir.ts";
-import { clearMemoryCache } from "../lib/gentle-graph/store.ts";
+import { clearMemoryCache, jsonOnly } from "../lib/gentle-graph/store.ts";
 
 function sandbox(t: TestContext) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "gentle-graph-dir-"));
@@ -52,6 +52,14 @@ it("keeps each worktree's index and guide in its own folder under GENTLE_GRAPH_D
   assert.ok(fs.existsSync(path.join(graphDir(left), "guide.json")));
   assert.ok(fs.existsSync(path.join(graphDir(left), "index.json")));
   assert.ok(fs.existsSync(path.join(graphDir(right), "index.json")));
+});
+
+it("keeps the index out of SQLite when GENTLE_GRAPH_DIR is a UNC share", { skip: process.platform !== "win32" }, t => {
+  const { worktree } = sandbox(t);
+  const root = worktree("network");
+  assert.equal(jsonOnly(root), false);
+  process.env.GENTLE_GRAPH_DIR = String.raw`\\server\share\cache`;
+  assert.equal(jsonOnly(root), true);
 });
 
 it("reads and updates a worktree guide even when an external guide exists", t => {
