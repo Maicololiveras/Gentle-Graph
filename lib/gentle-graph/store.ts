@@ -331,6 +331,12 @@ export function updateArchGuide(root: string, edit: (guide: ArchGuideStore) => v
   withFileLock(path.join(dir,"guide.lock"),()=>{
     const latest=snapshot();
     const next=latest===original?proposal:changed(latest);
-    if(next)writeAtomic(file,next);
+    if(!next)return;
+    try{fs.accessSync(file,fs.constants.W_OK);}
+    catch(e){
+      if(e.code==="EACCES"||e.code==="EPERM"||e.code==="EROFS")throw new Error("Guide is read-only: "+file);
+      if(e.code!=="ENOENT")throw e;
+    }
+    writeAtomic(file,next);
   });
 }

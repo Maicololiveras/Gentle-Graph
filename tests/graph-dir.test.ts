@@ -94,12 +94,35 @@ it("serves queries from a read-only worktree guide and reports a failed pattern 
   try {
     assert.deepEqual(matching(root), ["src/auth.ts#verifyToken"]);
     assert.throws(() => graphRegisterPattern("auth", "src/auth.ts", "Keep token checks in src/auth.ts.", ["src/auth.ts"], root),
-      { code: process.platform === "win32" ? "EPERM" : "EACCES" });
+      process.platform === "win32" ? { message: "Guide is read-only: " + shared } : { code: "EACCES" });
   } finally {
     fs.chmodSync(dir, 0o755);
     fs.chmodSync(shared, 0o644);
   }
   assert.equal(JSON.parse(fs.readFileSync(shared, "utf8")).patterns.length, 1);
+  assert.equal(fs.existsSync(path.join(graphDir(root), "guide.json")), false);
+  assert.deepEqual(fs.readdirSync(dir), ["guide.json"]);
+});
+
+it("keeps a read-only worktree guide unchanged in a writable directory", { skip: process.getuid?.() === 0 && "root ignores file permissions" }, t => {
+  const { worktree } = sandbox(t);
+  const root = worktree("readonly-file");
+  const dir = path.join(root, ".gentle-graph"), shared = path.join(dir, "guide.json");
+  writeGuide(shared, "src/auth.ts#verifyToken");
+  const guide = JSON.parse(fs.readFileSync(shared, "utf8"));
+  guide.patterns.push({ ...guide.patterns[0], id: "auth:src/auth.ts#revokeToken", entry: "src/auth.ts#revokeToken" });
+  fs.writeFileSync(shared, JSON.stringify(guide, null, 2));
+  fs.chmodSync(shared, 0o444);
+  const before = fs.readFileSync(shared);
+  try {
+    assert.ok(matching(root).includes("src/auth.ts#verifyToken"));
+    assert.deepEqual(fs.readFileSync(shared), before);
+    assert.throws(() => graphRegisterPattern("auth", "src/auth.ts", "Keep token checks in src/auth.ts.", ["src/auth.ts"], root),
+      { message: "Guide is read-only: " + shared });
+    assert.deepEqual(fs.readFileSync(shared), before);
+  } finally {
+    fs.chmodSync(shared, 0o644);
+  }
   assert.equal(fs.existsSync(path.join(graphDir(root), "guide.json")), false);
   assert.deepEqual(fs.readdirSync(dir), ["guide.json"]);
 });
