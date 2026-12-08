@@ -13,7 +13,7 @@ export function graphDir(root:string):string{
   let worktree=path.resolve(root);
   try{worktree=fs.realpathSync.native(worktree);}catch{/* A missing worktree keeps its resolved path. */}
   const key=createHash("sha256").update(worktree).digest("hex").slice(0,16);
-  return path.join(path.resolve(base),path.basename(worktree)+"-"+key);
+  return path.join(path.resolve(worktree,base),path.basename(worktree)+"-"+key);
 }
 
 // A guide committed to the worktree is shared knowledge and wins over the external one.

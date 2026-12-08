@@ -54,6 +54,13 @@ it("keeps each worktree's index and guide in its own folder under GENTLE_GRAPH_D
   assert.ok(fs.existsSync(path.join(graphDir(right), "index.json")));
 });
 
+it("resolves a relative GENTLE_GRAPH_DIR against the worktree", t => {
+  const { worktree } = sandbox(t);
+  const root = worktree("relative");
+  process.env.GENTLE_GRAPH_DIR = path.join("..", "cache");
+  assert.equal(path.dirname(graphDir(root)), path.join(fs.realpathSync.native(root), "..", "cache"));
+});
+
 it("keeps the index out of SQLite when GENTLE_GRAPH_DIR is a UNC share", { skip: process.platform !== "win32" }, t => {
   const { worktree } = sandbox(t);
   const root = worktree("network");
