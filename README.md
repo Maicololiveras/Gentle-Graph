@@ -87,13 +87,13 @@ TS/JS impact analysis follows relative imports and re-exports. Other adapters ca
 | `.gentle-graph/profile.json` | Generated architecture profile. |
 | `.gentle-graph/guide.json` | Human-readable reuse patterns. Commit this file to share decisions with the team. |
 
-Set `GENTLE_GRAPH_DIR` to an absolute path to keep these files outside the worktree, for example in a repository where you can't add files or edit `.gitignore`. Each worktree gets its own folder there. Use a directory that only you can write, because the index and guide are read back from it. A `.gentle-graph/guide.json` already in the worktree is still read and updated in place. Otherwise the guide lives next to the external index.
+Set `GENTLE_GRAPH_DIR` to an absolute path to keep these files outside the worktree, for example in a repository where you cannot add files or edit `.gitignore`. Each worktree gets its own subdirectory there. Use a directory that only you can write, because the index and guide are read back from it. A `.gentle-graph/guide.json` already in the worktree is still read and updated in place. Otherwise the guide lives next to the external index.
 
 Set `GENTLE_GRAPH_STORE=json` for NFS or mounted SMB storage. UNC paths select JSON automatically. Set `GENTLE_GRAPH_TRUST_WORKSPACE_TYPESCRIPT=1` to allow the compiler from a trusted workspace, or `GENTLE_GRAPH_DISABLE_TOOLCHAINS=1` to use lexical parsing only.
 
 ### Audit adoption and latency
 
-Every graph result carries per-call metadata in `details.gentleGraph`. The model sees the same compact text. Set `GENTLE_GRAPH_TELEMETRY=1` to also keep local JSONL in each queried worktree, or in its `GENTLE_GRAPH_DIR` folder. The A/B trace and ABC benchmark environments enable recording automatically. A background writer drains at session shutdown, serializes writers across processes, and rotates at 5 MiB to `telemetry.prev.jsonl` in the same folder. Ignore both logs in the host repository. Logs contain local paths and identifiers; query text, snippets and exception messages are omitted.
+Every graph result carries per-call metadata in `details.gentleGraph`. The model sees the same compact text. Set `GENTLE_GRAPH_TELEMETRY=1` to also keep local JSONL in each queried worktree, or in its directory under `GENTLE_GRAPH_DIR`. The A/B trace and ABC benchmark environments enable recording automatically. A background writer drains at session shutdown, serializes writers across processes, and rotates at 5 MiB to `telemetry.prev.jsonl` in the same directory. Ignore both logs in the host repository. Logs contain local paths and identifiers; query text, snippets and exception messages are omitted.
 
 ```sh
 node scripts/audit-gentle-graph.mjs /path/to/gentle-agents/sessions --out ./graph-audit
