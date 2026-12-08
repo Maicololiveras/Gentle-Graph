@@ -15,8 +15,8 @@ registerHooks({load(url,context,next){
   if(url.endsWith("/store-sqlite.ts")){
     // Includes source loading, linking dependencies and evaluation in this isolate.
     source+='\nglobalThis.guideSpan("storeModule",'+start+');\n';
-    source=source.replace('new DatabaseSync(path.join(root,".gentle-graph","index.sqlite"))',
-      'globalThis.guideTrace("databaseOpen",()=>new DatabaseSync(path.join(root,".gentle-graph","index.sqlite")))');
+    source=source.replace('new DatabaseSync(path.join(graphDir(root),"index.sqlite"))',
+      'globalThis.guideTrace("databaseOpen",()=>new DatabaseSync(path.join(graphDir(root),"index.sqlite")))');
     source=source.replace('if(version(s)<SCHEMA_VERSION)s.transaction','const migrateStart=performance.now();const migrating=version(s)<SCHEMA_VERSION;if(migrating)s.transaction')
       .replace('sessions.set(root,s);','if(migrating)globalThis.guideSpan("migration",migrateStart);sessions.set(root,s);');
   }

@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {readTrackedIndexPaths} from "./git-index-paths.ts";
 import { isIndexableFile, sourceExtensions } from "./languages/registry.ts";
 import {nativeHead} from "./git-head.ts";
+import {graphDir} from "./graph-dir.ts";
 import {checkoutFromStatus} from "./checkout-context.ts";
 import type {CheckoutContext, CheckoutDirty} from "./types.ts";
 import type {WorkerReply} from "./query-session.ts";
@@ -354,7 +355,8 @@ export function clearGitSession(){snapshots.clear();layouts.clear();}
 
 function controlFiles(root:string,layout:GitLayout):string[]{
   const head=path.join(layout.dir,"HEAD");
-  const files=[head,path.join(layout.dir,"index"),path.join(layout.common,"packed-refs"),path.join(root,".gentle-graph","guide.json")];
+  const guides=new Set([path.join(root,".gentle-graph","guide.json"),path.join(graphDir(root),"guide.json")]);
+  const files=[head,path.join(layout.dir,"index"),path.join(layout.common,"packed-refs"),...guides];
   try{
     const ref=fs.readFileSync(head,"utf8").trimEnd();
     if(ref.startsWith("ref: "))files.push(path.join(layout.common,ref.slice(5)));
@@ -410,8 +412,8 @@ async function snapshotFromChanges(root:string,layout:GitLayout,files:string[],u
 }
 
 export function coldTrackedPaths(root:string,layout=rootLayout(root)){
-  if(!layout || fs.existsSync(path.join(root,".gentle-graph","index.json")) ||
-      fs.existsSync(path.join(root,".gentle-graph","index.sqlite")))return;
+  if(!layout || fs.existsSync(path.join(graphDir(root),"index.json")) ||
+      fs.existsSync(path.join(graphDir(root),"index.sqlite")))return;
   return readTrackedIndexPaths(root,layout);
 }
 

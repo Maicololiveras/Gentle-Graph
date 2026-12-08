@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {parseArgs} from "node:util";
+import {graphDir} from "../lib/gentle-graph/graph-dir.ts";
 
 const {values,positionals} = parseArgs({allowPositionals:true,options:{
   telemetry:{type:"string",multiple:true}, out:{type:"string"}
@@ -67,7 +68,7 @@ for (const file of entries(sessionsDir,".jsonl")) {
 }
 const files = new Set();
 for (const root of roots) {
-  for (const name of ["telemetry.prev.jsonl","telemetry.jsonl"]) files.add(path.join(root,".gentle-graph",name));
+  for (const name of ["telemetry.prev.jsonl","telemetry.jsonl"]) files.add(path.join(graphDir(root),name));
 }
 for (const input of values.telemetry ?? []) {
   const file = path.resolve(input);
