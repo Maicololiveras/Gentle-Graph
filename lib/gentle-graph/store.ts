@@ -128,8 +128,9 @@ export function clearMemoryCache(projectRoot?:string){
   else{memoryIndexCache.clear();stamps.clear();}
   existingBackend()?.closeSql(root);
 }
+const unc=(dir:string)=>/^(?:\\\\|\/\/)/.test(dir);
 export function jsonOnly(root:string){
-  return process.env.GENTLE_GRAPH_STORE==="json" || /^(?:\\\\|\/\/)/.test(root);
+  return process.env.GENTLE_GRAPH_STORE==="json" || unc(root) || !!process.env.GENTLE_GRAPH_DIR && unc(graphDir(root));
 }
 function hasSql(root:string){
   return !jsonOnly(root) && fs.existsSync(path.join(graphDir(root),"index.sqlite"));
