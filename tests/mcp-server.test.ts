@@ -276,17 +276,22 @@ it("leaves a worktree without a guide untouched when GENTLE_GRAPH_DIR is set", {
   await initialize(server);
   const guide = async () => (await callTool(server, "graph_guide", { intent: "add numbers for an invoice total" })).result.content[0].text;
   assert.doesNotMatch(await guide(), /Reuse addNumbers for totals/);
-  for (const [name, args] of [
-    ["graph_inspect", { symbol: "addNumbers" }],
-    ["graph_impact", { target: "addNumbers" }],
-    ["graph_guard_diff", {}],
-    ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }]
+  for (const [name, args, output] of [
+    ["graph_inspect", { symbol: "addNumbers" }, /invoiceTotal/],
+    ["graph_impact", { target: "addNumbers" }, /tests\/math\.test\.ts/],
+    ["graph_guard_diff", {}, /No changes/],
+    ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }, /billing/]
   ] as const) {
     const reply = await callTool(server, name, args);
     assert.equal(reply.result.isError, undefined, reply.result.content[0].text);
+    assert.match(reply.result.content[0].text, output);
   }
   assert.match(await guide(), /Reuse addNumbers for totals/);
   assert.equal(await server.close(), 0);
+  const restarted = startServer(sandbox, root, { GENTLE_GRAPH_DIR: external });
+  await initialize(restarted);
+  assert.match((await callTool(restarted, "graph_guide", { intent: "add numbers for an invoice total" })).result.content[0].text, /index: warm/);
+  assert.equal(await restarted.close(), 0);
   assert.equal(execFileSync("git", ["status", "--porcelain", "--ignored", "--untracked-files=all"], { cwd: root, encoding: "utf8", windowsHide: true }), "");
   const [folder, ...others] = fs.readdirSync(external);
   assert.deepEqual(others, []);
