@@ -25,8 +25,8 @@ it('keeps verify recovery tools when worker evidence has no fresh read coordinat
     await hook({prompt:block,systemPromptOptions:options},{cwd}); return options.appendSystemPrompt;
   };
   const text='a.ts a L1-1 test a.test.ts';
-  const normal=packEvidence(cwd,text,1199);
-  const reduced=packEvidence(cwd,text,Buffer.byteLength(normal)-1);
+  const normal=await packEvidence(cwd,text,1199);
+  const reduced=await packEvidence(cwd,text,Buffer.byteLength(normal)-1);
   const read='Use read a.ts offset=1 limit=1', test='Related test candidate a.test.ts';
   const hints='Use tools.graph_inspect via codemode. Use tools.graph_impact via codemode.';
   for (const role of ['worker','verify'] as const) {
@@ -41,7 +41,7 @@ it('keeps verify recovery tools when worker evidence has no fresh read coordinat
     assert.equal(await prompt(normal, 'verify', true), guard+'\n\n'+read+'\n'+test);
   });
   assert.equal(await prompt('', 'verify'), hints);
-  const mixed=packEvidence(cwd,[text,'a.test.ts a L1-1'].join('\n'),1199);
+  const mixed=await packEvidence(cwd,[text,'a.test.ts a L1-1'].join('\n'),1199);
   fs.appendFileSync(path.join(cwd,'a.ts'),' // worker edit');
   assert.equal(await prompt(mixed,'verify'),['Revalidate a.ts',test,'Use read a.test.ts offset=1 limit=1','',hints].join('\n'));
   assert.equal(await prompt(normal,'verify'),'Revalidate a.ts\n'+test+'\n\n'+hints);

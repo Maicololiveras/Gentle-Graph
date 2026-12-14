@@ -8,11 +8,10 @@ import {fileURLToPath} from 'node:url';
 
 const cli = fileURLToPath(new URL('../scripts/setup-subagents.mjs', import.meta.url));
 const rules = JSON.parse(fs.readFileSync(new URL('../.pi/gentle-ai/tools.json', import.meta.url), 'utf8'));
-const overlay = {
-  'gentle-ai-explore': rules['gentle-ai-explore'],
-  'gentle-ai-worker': rules['gentle-ai-worker'],
-  'gentle-ai-verify': rules['gentle-ai-verify'],
-};
+const overlay = rules;
+test('development overlay only grants tools to canonical Shell agents', () => {
+  assert.deepEqual(Object.keys(overlay).sort(), ['gentle-ai-explore','gentle-ai-verify','gentle-ai-worker']);
+});
 function fixture(t: {after(fn: () => void): void}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-setup-'));
   t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
