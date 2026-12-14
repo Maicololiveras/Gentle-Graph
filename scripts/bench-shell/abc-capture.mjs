@@ -14,13 +14,21 @@ export default function capture(pi) {
     model: ctx.model && ctx.model.provider + "/" + ctx.model.id,
     thinking: pi.getThinkingLevel()
   });
+  async function loadout(ctx) {
+    const state=await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM);
+    if(process.env.GENTLE_ABC_PROFILE==="controlled-reuse"){
+      const {controlledState}=await import("./controlled-reuse.mjs");
+      state.controlled=await controlledState(ctx.cwd, process.env.GENTLE_PI_CONFIG_HOME, ctx.sessionManager.getSessionId());
+    }
+    return state;
+  }
   if (probe && process.env.GENTLE_ABC_CONTROL_ROLE && process.env.GENTLE_PI_AGENTS_CHILD==="1") return;
   if (probe) {
     pi.on("session_start", (_event, ctx) => {
       // No prompt is sent. Let the remaining session_start handlers run first.
       setImmediate(async () => {
         try{
-          const state=await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM);
+          const state=await loadout(ctx);
           state.available=(await ctx.modelRegistry.getAvailable()).some(m=>m.provider+"/"+m.id===state.model);
           if(process.env.GENTLE_ABC_CONTROL_ROLE){
             const result=await globalThis[Symbol.for("gentleGraph.benchControl")];
@@ -43,7 +51,7 @@ export default function capture(pi) {
   }
   pi.on("before_agent_start",async (_event,ctx)=>{
     if(process.env.GENTLE_PI_AGENTS_CHILD==="1")return;
-    save("active-tools.json",await waitForLoadout(()=>snapshot(ctx),process.env.GENTLE_ABC_ARM));
+    save("active-tools.json",await loadout(ctx));
   });
   pi.on("tool_execution_end",(e,ctx)=>{
     if(e.toolName==="graph_guide" || e.toolName==="edit")fs.appendFileSync(path.join(dir,"navigation.jsonl"),JSON.stringify({

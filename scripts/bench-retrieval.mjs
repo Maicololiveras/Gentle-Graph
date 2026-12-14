@@ -259,7 +259,7 @@ function command(program, args, cwd, env, input) {
 
 function verifyEngine(root, env, requestedCommit) {
   const git = (...args) => command("git", args, root, env).trim();
-  assert.equal(fs.realpathSync(git("rev-parse", "--show-toplevel")), root, "Expected a Git worktree root");
+  assert.equal(fs.realpathSync.native(git("rev-parse", "--show-toplevel")), root, "Expected a Git worktree root");
   const engineCommit = git("rev-parse", "HEAD");
   const engineTree = git("rev-parse", "HEAD^{tree}");
   if (requestedCommit && engineCommit !== requestedCommit) {
@@ -269,7 +269,7 @@ function verifyEngine(root, env, requestedCommit) {
   if (pin) assert.equal(engineTree, pin, `Unexpected engine tree: ${engineCommit} ${engineTree}`);
   const inputs = git("rev-parse", "HEAD:lib", "HEAD:package.json");
   const equivalent = [...pinnedInputs].find(([, expected]) => expected === inputs)?.[0];
-  assert(requestedCommit || pin || (root === fs.realpathSync(repo) && equivalent),
+  assert(requestedCommit || pin || (root === fs.realpathSync.native(repo) && equivalent),
     `Unsupported engine commit/tree: ${engineCommit} ${engineTree}`);
   assert.equal(git("status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--", "lib/", "package.json"), "",
     "Engine sources and package.json must be unchanged");
@@ -341,8 +341,8 @@ async function inspectSnapshot(root, inventory) {
 }
 
 async function runChild() {
-  const root = fs.realpathSync(process.cwd());
-  const temp = fs.realpathSync(os.tmpdir());
+  const root = fs.realpathSync.native(process.cwd());
+  const temp = fs.realpathSync.native(os.tmpdir());
   assert(path.dirname(root) === temp && path.basename(root).startsWith(fixturePrefix), "Expected an isolated retrieval fixture");
   assert.equal(process.env.GIT_CEILING_DIRECTORIES, temp);
   const { action, query, observe, engineRoot, mode, inventory } = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -481,9 +481,9 @@ function runBenchmark(corpusPath, { enginePath = repo, engineCommit, mode }) {
   // Normalize only the JSON transport; escaped fixture line endings are unchanged.
   const source = fs.readFileSync(corpusPath, "utf8").replaceAll("\r\n", "\n");
   const corpus = validateCorpus(JSON.parse(source));
-  const engineRoot = fs.realpathSync(enginePath);
-  const temp = fs.realpathSync(os.tmpdir());
-  for (const worktree of [fs.realpathSync(repo), engineRoot]) {
+  const engineRoot = fs.realpathSync.native(enginePath);
+  const temp = fs.realpathSync.native(os.tmpdir());
+  for (const worktree of [fs.realpathSync.native(repo), engineRoot]) {
     const relativeTemp = path.relative(worktree, temp);
     assert(relativeTemp === ".." || relativeTemp.startsWith(`..${path.sep}`) || path.isAbsolute(relativeTemp),
       "The OS temp directory must be outside both worktrees");

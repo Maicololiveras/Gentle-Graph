@@ -28,6 +28,7 @@ jobs:
           pnpm test
           test "$(cat "$DISCOVERY_MARKER")" = 1
       - run: node --test tests/bench-abc.test.mjs
+      - run: node --test tests/retrieval-baseline.test.mjs
       - run: node scripts/bench-monorepo.mjs
   jit:
     strategy:
@@ -58,6 +59,8 @@ jobs:
       - run: node scripts/bench-queries.mjs benchmark-host
         env:
           GENTLE_GRAPH_PROFILE: "1"
+      - name: Check cold guide parsing and persistence spans
+        run: node scripts/profile-cold-guide.mjs benchmark-host HEAD
       - name: Check pinned Desktop RPC dispatch and contract
         run: node scripts/check-rpc-literal.mjs benchmark-host
       - name: Verify shared subagent tools in two repositories offline

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "scripts/bench-shell/abc*"
+      - "scripts/bench-shell/controlled-reuse.mjs"
       - "scripts/bench-shell/multilayer/**"
       - "scripts/bench-shell/delegated/**"
       - "scripts/bench-gentle-shell.mjs"
@@ -16,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [default, multilayer, delegated]
+        profile: [default, multilayer, delegated, controlled-reuse]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

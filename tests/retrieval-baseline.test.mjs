@@ -18,7 +18,7 @@ const runCli = (...args) => {
 const cleanScratch = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
 
 function scratchEngine(t) {
-  const temp = fs.realpathSync(os.tmpdir());
+  const temp = fs.realpathSync.native(os.tmpdir());
   const scratch = fs.mkdtempSync(path.join(temp, "retrieval-cli-engine-"));
   t.after(() => fs.rmSync(scratch, cleanScratch));
   const root = path.join(scratch, "engine");

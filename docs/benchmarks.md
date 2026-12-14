@@ -49,13 +49,13 @@ To add CodeGraph to this generic comparator, set `CODEGRAPH_PI_EXTENSION` to its
 
 ## Windows A/B/C experiment
 
-Run the nine-session launcher from the Gentle Graph checkout. The launcher pins the host, graph engine, and arm B’s Pi package by commit, independently of its own revision.
+Run the nine-session launcher from the Gentle Graph checkout. The manifest records the host, engine and harness revisions.
 
 | Arm | Configuration |
 | --- | --- |
 | A | Gentle Shell at `c9b59eab57a56224c76b99e1caa9bb94cb113dc8` |
 | B | Same host plus [`carolitascl/pi-codegraph`](https://github.com/carolitascl/pi-codegraph) 0.1.0 (`fbe9124d22a8b06aceada65792561e66d18acdf2`), exposing the native `codegraph` tool |
-| C | Same host plus Gentle Graph at `1c6dbb521d59a8ed140f8b1159259f3cbabdd813` |
+| C | Same host plus Gentle Graph at `19b599242e80eb370958122159f46c69138914d9` for the original three profiles, or the harness HEAD for controlled-reuse |
 
 Use Windows, Node 24, Git, TypeScript 5.9.3 and Pi 1.6.0. The host and engine clones must contain their pinned commits. The launcher uses the host's installed modules by default; `GENTLE_ABC_MODULES` overrides that location. If the host supplies a different Pi version, set `GENTLE_ABC_PI_PACKAGE` to the isolated 1.6.0 **package directory containing package.json**.
 
@@ -78,3 +78,15 @@ Look under the Windows Documents folder in `Gentle-Graph\benchmarks\abc-1c6dbb5-
 In `guideReplay`, `usedRange` means the next read overlaps a suggested range in the same file. `exactRange` requires both boundaries to match; `requestedLines` is the requested limit (null if absent), not the number of lines returned.
 
 Only `--profile delegated` sets `GENTLE_PI_ORCHESTRATOR_MODE=full-delegation` for the parent in all three arms. The other profiles leave that setting unset in their isolated environments.
+
+## Controlled reuse
+
+Run the offline Windows check before any measured run.
+
+```powershell
+node scripts/bench-gentle-shell.mjs --abc "C:\repos\gentle-shell" --profile controlled-reuse --cleanup-check
+```
+
+This fourth profile uses the default task and verifier. Each isolated A/B/C home activates Controlled Engineering in organic mode. Pi checks the host's resolved session policy during preflight and at agent start. Arm C checks out the recorded harness commit. Compare within a profile because the historical engine pin differs.
+
+After each measured arm, inspect `reuse` in `results.json` and the round table in `informe-abc.md`. The existing host compiler scans changed production TypeScript files for new named functions and interfaces. It flags wrappers and interfaces with one other identifier occurrence, and identical function bodies involving a new declaration. Name counts cover changed files only and can include unrelated scopes. New files include tests. A final `Additions: none` alongside new files or declarations prompts review of the patch. Missing claims appear as N/D. These heuristics leave verifier outcomes and valid rounds independent.
