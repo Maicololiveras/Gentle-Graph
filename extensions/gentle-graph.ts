@@ -191,8 +191,11 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name:"graph_guard_diff",
     label:"Gentle Graph diff guard",
-    description:"Check worktree edits for architectural findings and map changed symbols to callers, public contracts, and relevant test ranges without running tests.",
-    parameters:Type.Object({projectRoot:Type.Optional(Type.String())}),
+    description:"Check worktree edits for architectural findings and map changed symbols to callers, public contracts, and relevant test ranges without running tests. Optional paths select exact project-relative files using /.",
+    parameters:Type.Object({
+      projectRoot:Type.Optional(Type.String()),
+      paths:Type.Optional(Type.Array(Type.String()))
+    }),
     prepareLoadout(loadout){
       const role=process.env.GENTLE_GRAPH_ACTOR_ROLE;
       // The verify overlay selects the guard even when the host omits a role label.
@@ -205,7 +208,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
       return timedQuery(id,"graph_guard_diff",root,ctx?.sessionManager?.getSessionId?.(),async()=>{
         const start=performance.now();
         const {guardDiff}=await import("../lib/gentle-graph/diff-guard.ts");
-        const {text,partial,reviewedCount}=guardDiff(root);
+        const {text,partial,reviewedCount}=guardDiff(root,(params as {paths?:string[]}).paths);
         const workMs=performance.now()-start;
         return {text,mode:"diff",partial,cacheHit:null,indexed:reviewedCount,engineMs:workMs,bootMs:0,workMs};
       });
@@ -215,7 +218,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event,ctx) => {
 		const options=event.systemPromptOptions;
         const {selectedTools}=options??{};
-        if(selectedTools?.includes("graph_guard_diff"))appendSystemPromptOnce(options,"tools.graph_guard_diff({})");
+        if(selectedTools?.includes("graph_guard_diff"))appendSystemPromptOnce(options,"tools.graph_guard_diff({paths}) for known task files, otherwise tools.graph_guard_diff({})");
         const prompt = "prompt" in event && typeof event.prompt === "string" ? event.prompt : "";
         if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && selectedTools?.includes("read") && prompt.includes("GG-EVIDENCE/1 ")){
           const {receiveEvidence}=await import("../lib/gentle-graph/task-evidence.ts");

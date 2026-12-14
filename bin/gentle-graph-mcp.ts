@@ -24,6 +24,7 @@ type ToolArgs = {
   limit?: number;
   depth?: number;
   files?: string[];
+  paths?: string[];
   projectRoot?: string;
 };
 
@@ -62,8 +63,8 @@ const TOOLS: { name: GraphTool; description: string; inputSchema: Schema }[] = [
   },
   {
     name: "graph_guard_diff",
-    description: "Check worktree edits for architectural findings and map changed symbols to callers, public contracts, and relevant test ranges without running tests.",
-    inputSchema: { type: "object", properties: { projectRoot } }
+    description: "Check worktree edits for architectural findings and map changed symbols to callers, public contracts, and relevant test ranges without running tests. Optional paths select exact project-relative files using /.",
+    inputSchema: { type: "object", properties: { paths: { type: "array", items: { type: "string" } }, projectRoot } }
   }
 ];
 
@@ -132,7 +133,7 @@ async function query(graph: Engine, tool: GraphTool, args: ToolArgs, root: strin
   }
   const start = performance.now();
   const { guardDiff } = await import("../lib/gentle-graph/diff-guard.ts");
-  const { text, partial, reviewedCount } = guardDiff(root);
+  const { text, partial, reviewedCount } = guardDiff(root, args.paths);
   const workMs = performance.now() - start;
   return { text, mode: "diff", partial, cacheHit: null, indexed: reviewedCount, engineMs: workMs, bootMs: 0, workMs };
 }

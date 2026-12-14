@@ -207,6 +207,7 @@ it("answers tools/call with the extension's output", { timeout: 120_000 }, async
     ["graph_inspect", { symbol: "addNumbers" }],
     ["graph_impact", { target: "addNumbers" }],
     ["graph_guard_diff", {}],
+    ["graph_guard_diff", { paths: ["src/math.ts"] }],
     ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Reuse addNumbers for totals." }],
     ["graph_guide", { intent: "add numbers for an invoice total", includeSnippets: true }],
     ["graph_guide", { intent: "add numbers for an invoice total", includeSnippets: true, limit: 1, scope: "src" }],
