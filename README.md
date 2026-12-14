@@ -50,6 +50,8 @@ All four tools accept an optional `projectRoot`. Each example below shows a Pi t
 | `graph_impact` | `{"target":"loadToolOverlays"}` | Dependent files, related tests and affected patterns for a symbol or file. Check the partial-result flag on broad queries. |
 | `graph_register_pattern` | `{"domain":"agents","entry":"lib/agent-tool-overlay.ts","guidance":"Reuse the existing overlay loader."}` | Writes a confirmed reuse rule to the worktree guide. The optional `files` array records associated paths. |
 
+If you already know the range, read it directly. Otherwise use the first suggested read and check registered reuse guidance before adding a helper. When Pi still has an identical answer in the last 12 entries of this turn and worktree, a complete cache hit can return just the checkout, a reminder and the primary read. Child evidence, partial answers and changed results retain their full format.
+
 Ordinary guide output is capped at 1,199 characters. Set `includeSnippets: true` to include short excerpts and available caller, callee and implementation relationships for up to three symbols in 3,000 characters. Inspection and impact have limits of 3,000 and 2,000 characters respectively.
 
 ## Language and architecture support

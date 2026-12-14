@@ -157,10 +157,10 @@ export function formatPackedGuide(original:string, packed:string, publication:Gu
 
 export function guidePublication(g: GuideRecommendation, trace?:QueryTrace) {
   const {top,rows,kept,read,headerBudget,fullBudget,head}=planGuideHeader(g);
-  const tail=[
+  const tail=[...new Set([
+    ...g.matchingPatterns.map(p => `Reuse ${p.entry} — ${p.guidance}`),
     g.example ? "EXAMPLE: "+g.example : "",
     g.coChanged ? "CO-CHANGED: "+g.coChanged : "",
-    ...g.matchingPatterns.map(p => `Reuse ${p.entry} — ${p.guidance}`),
     field("Docs", g.docSections ?? g.relevantDocs),
     g.architecture ? "ARCH: " + g.architecture : "",
     field("BOUNDARIES", g.boundaries ?? []),
@@ -168,7 +168,7 @@ export function guidePublication(g: GuideRecommendation, trace?:QueryTrace) {
     ...g.recommendedModules.flatMap(m => [...m.reuseNotes, ...m.boundaries]),
     field("Stale", g.stalePatternsWarning),
     ...(!g.matchingPatterns.length && !g.recommendedModules.length ? g.suggestedPath : [])
-  ];
+  ])];
   const guide = withTail(head,tail,headerBudget);
   const lines=guide.split("\n");
   const sources:GuideSource[]=kept.flatMap((i,j)=>{

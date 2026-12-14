@@ -1,14 +1,38 @@
 import {activeShellConfigHome, installSubagentOverlay} from "../lib/subagent-overlay.mjs";
 import {sessionQueryDetails,closeQuerySessions,type QueryReply} from "../lib/gentle-graph/query-session.ts";
 import {queryEvent,telemetryWriter,type GraphTool} from "../lib/gentle-graph/telemetry.ts";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import path from "node:path";
 import { Type } from "typebox";
 import { appendSystemPromptOnce } from "../lib/append-system-prompt.ts";
 import {clearGitSession} from "../lib/gentle-graph/git-scope.ts";
 
-import { formatDetailedImpact, formatDetailedInspect, formatPackedGuide, formatPattern } from "../lib/gentle-graph/format.ts";
+import { formatDetailedImpact, formatDetailedInspect, formatPackedGuide, formatPattern, formatQueryTrace, guideRead } from "../lib/gentle-graph/format.ts";
 
-const GRAPH_PROMPT_HINT = "Locate code with graph_guide(intent), then read its L<start>-<end> ranges with offset/limit.";
+const GRAPH_PROMPT_HINT = "Known range: read directly. Otherwise locate with graph_guide(intent), read offset/limit, reuse existing code.";
+
+// Only shorten a complete, repeated answer still visible in this turn.
+export function repeatGuide(session: ExtensionContext["sessionManager"], root: string, reply: QueryReply, text: string) {
+  const owner = reply.publication?.sources[0];
+  if (!reply.cacheHit || reply.partial || !reply.trace || !owner || !session?.getLeafId || !session.getEntry) return text;
+  const trace = formatQueryTrace(reply.trace);
+  const summary = [trace, "Same guide. Reuse the previous results.", guideRead(owner)].join("\n");
+  if (summary.length >= text.length || !text.includes(guideRead(owner))) return text;
+  const cold = text.replace(trace, () => formatQueryTrace({...reply.trace, cacheHit:false}));
+  let id = session.getLeafId();
+  for (let i = 0; id && i < 12; i++) {
+    const entry = session.getEntry(id);
+    if (entry?.type !== "message" || entry.message.role === "user") break;
+    id = entry.parentId;
+    const message = entry.message;
+    if (message.role !== "toolResult" || message.toolName !== "graph_guide" || message.isError) continue;
+    const details = message.details as {gentleGraph?: {worktreeRoot?: string}};
+    if (details?.gentleGraph?.worktreeRoot !== path.resolve(root)) continue;
+    const previous = message.content?.[0];
+    if (previous?.type === "text" && (previous.text === text || previous.text === cold)) return summary;
+  }
+  return text;
+}
 
 export function graphHint(selected: readonly string[] = []) {
   const hints:string[] = [];
@@ -126,7 +150,8 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
         const {packTracedGuideEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
         return {...reply,text:await packTracedGuideEvidence(root,reply.text,reply.publication,reply.trace,budget)};
       }
-      return {...reply,text:formatPackedGuide(reply.text,reply.text,reply.publication,reply.trace,budget)};
+      const text = formatPackedGuide(reply.text,reply.text,reply.publication,reply.trace,budget);
+      return {...reply,text:repeatGuide(ctx?.sessionManager,root,reply,text)};
       });
 		},
 	});

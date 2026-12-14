@@ -145,6 +145,6 @@ export function receiveEvidence(root:string,prompt:string){
       else if(e.symbol==="test")out.push(`Related test ${range}`);
       else out.push(`Related test candidate ${e.file}`);
     }
-    return out.join("\n");
+    return [...new Set(out)].join("\n");
   }catch{return "";}
 }
