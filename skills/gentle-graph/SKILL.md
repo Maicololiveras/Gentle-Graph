@@ -13,7 +13,7 @@ For open-ended queries, apply this rule: “If the top three results do not conn
 
 External execution through `.vbs`, `.bat`, or Windows Registry entries is outside the static graph. Their absence from a result is not evidence that they do not run.
 
-When you already know the file, read the relevant range directly. Use `rg` or `grep` for a literal match. Reuse evidence from earlier calls.
+When you already know the file, read the relevant range directly. Use `rg` or `grep` for a literal match. Reuse evidence from earlier calls. Before adding a helper, check whether a registered pattern or existing operation meets the requirement. Prefer the smallest change that preserves validation, error handling and tests.
 
 Keep queries in the assigned worktree. Use `graph_register_pattern` to record confirmed reuse decisions that should guide future work.
 
