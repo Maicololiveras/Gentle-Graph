@@ -135,7 +135,22 @@ export function testsOnly(intent: string) {
   return /\b(?:only\s+(?:the\s+)?tests?|tests?\s+only|solo\s+(?:las?\s+)?pruebas?)\b/i.test(intent);
 }
 
+// Keep exact word matches. A shared stem contributes at most once per field.
+export function guideMatcher(tokens: string[]) {
+  const seen = new Set(tokens);
+  const stems = tokens.map(token => {
+    if (token.endsWith("ss")) return;
+    const stem = token.endsWith("ies") ? token.slice(0, -3) + "y" : token.replace(/(?:ing|ed|es|s)$/, "");
+    if (stem.length < 4 || seen.has(stem)) return;
+    seen.add(stem);
+    return stem;
+  });
+  return (text: string, i: number) => text.includes(tokens[i]) ||
+    (stems[i] !== undefined && text.includes(stems[i]));
+}
+
 export function rankModules(index: GraphIndex, tokens: string[], limit: number, onlyTests = false, priorities = new Map<string, number>()): ModuleRecommendation[] {
+  const matches = guideMatcher(tokens);
   const ranked: ModuleRecommendation[] = Object.values(index.files)
     .filter(file => guideTest(file.path) === onlyTests)
     .map((fileNode) => {
@@ -146,10 +161,10 @@ export function rankModules(index: GraphIndex, tokens: string[], limit: number, 
         .toLowerCase();
 
       let score = priorities.get(fileNode.path) ?? Number(onlyTests && !tokens.length);
-      for (const tok of tokens) {
-        if (pathLower.includes(tok)) score += 4;
-        if (fileNode.exports.some((e) => e.toLowerCase().includes(tok))) score += 3;
-        if (symbolText.includes(tok)) score += 2;
+      for (let i = 0; i < tokens.length; i++) {
+        if (matches(pathLower, i)) score += 4;
+        if (fileNode.exports.some((e) => matches(e.toLowerCase(), i))) score += 3;
+        if (matches(symbolText, i)) score += 2;
       }
 
       const reuseNotes = fileNode.symbols

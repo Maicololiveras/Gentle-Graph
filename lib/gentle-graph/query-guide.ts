@@ -8,7 +8,7 @@ import {existingBackend,sqliteBackend} from "./sqlite-backend.ts";
 import path from "node:path";
 import fs from "node:fs";
 import { detectArchitecture,type ArchitectureCache } from "./arch-detector.ts";
-import { rankModules, recommendPath, tokenizeIntent, isFixturePath, testsOnly } from "./arch-guide.ts";
+import { guideMatcher, rankModules, recommendPath, tokenizeIntent, isFixturePath, testsOnly } from "./arch-guide.ts";
 import {runSync} from "./query-shared.ts";
 import { inspectSteps } from "./query-inspect.ts";
 import { getLookup,loadArchGuide,searchIndexedFiles,saveGraphIndex } from "./store.ts";
@@ -98,6 +98,7 @@ const normalizedInventories=new WeakMap<string[],string[]>();
 function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>, onlyTests:boolean, priorities = new Map<string,number>(), shadows:string[]=[]){
     if (onlyTests && !words.length) words=["test"];
     const tokens = words.includes("configuration") ? [...words, "config"] : words;
+    const has = guideMatcher(tokens);
     const ranked: { file: string; score: number }[] = [];
     const pathOnly = !priorities.size && !matches.size && !referenced.size && !dirty.size;
     let names=normalizedInventories.get(files);
@@ -105,7 +106,7 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
     // walk the rest of a large inventory even after its stable top 15 is full.
     if(pathOnly && tokens.length===1 && !shadows.length){
       for(let i=0;i<files.length && ranked.length<15;i++){
-        if((names?.[i] ?? files[i].toLowerCase()).includes(tokens[0]) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
+        if(has(names?.[i] ?? files[i].toLowerCase(), 0) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
       }
       return ranked;
     }
@@ -113,7 +114,7 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
     for (let i=0;i<files.length;i++) {
       const file=files[i],name=names[i];
       let score = (priorities.get(file) ?? 0) + Number(matches.has(file))*4 + Number(referenced.size > 0 && referenced.has(file)) + Number(dirty.size > 0 && dirty.has(file));
-      for (const token of tokens) if (name.includes(token)) score += 4;
+      for (let j = 0; j < tokens.length; j++) if (has(name, j)) score += 4;
       if(shadows.length){
         let count=0;
         for(const shadow of shadows)if(name.includes(shadow))count++;

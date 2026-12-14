@@ -14,6 +14,14 @@ import {clearMemoryCache} from "../lib/gentle-graph/store.ts";
 import {closeQuerySessions,sessionQueryDetails} from "../lib/gentle-graph/query-session.ts";
 
 process.env.GIT_CEILING_DIRECTORIES = path.resolve(os.tmpdir());
+
+it("distinguishes an interrupted symbol search from a complete miss", () => {
+  const response = formatDetailedInspect([], {partialReasons:["git-timeout"]});
+  assert.match(response, /Search incomplete/);
+  assert.match(response, /git-timeout/);
+  assert.doesNotMatch(response, /No matching symbols/);
+  assert.match(formatDetailedInspect([]), /No matching symbols/);
+});
 await import("./fixtures/trust-relationship-cases.ts");
 
 const trace:QueryTrace={checkout:{kind:"branch",branch:"feature",head:"abcdef1234567890abcdef1234567890abcdef12",dirty:"unknown"},index:"cold"};
