@@ -236,7 +236,7 @@ export function writeSqlIndex(root:string,index:GraphIndex,changed:Set<string>,p
 export function searchSqlFiles(root:string,intent:string,limit=15):string[]{
   const words=intent.match(/[\p{L}\p{N}_]+/gu);
   if(!words?.length || !fs.existsSync(path.join(root,".gentle-graph","index.sqlite")))return [];
-  const match=words.map(w=>'"'+w+'"*').join(" OR ");
+  const match=words.map(w=>'"'+w+'"'+(w.length>2?"*":"")).join(" OR ");
   return open(root).sql("SELECT path FROM files_fts WHERE files_fts MATCH ? ORDER BY bm25(files_fts,5.0,3.0,1.0) LIMIT ?")
     .all(match,limit).map(r=>String(r.path));
 }

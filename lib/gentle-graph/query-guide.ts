@@ -8,7 +8,7 @@ import {existingBackend,sqliteBackend} from "./sqlite-backend.ts";
 import path from "node:path";
 import fs from "node:fs";
 import { detectArchitecture,type ArchitectureCache } from "./arch-detector.ts";
-import { rankModules, recommendPath, tokenizeIntent, isFixturePath, testsOnly } from "./arch-guide.ts";
+import { guideMatcher, rankModules, recommendPath, tokenizeIntent, isFixturePath, testsOnly } from "./arch-guide.ts";
 import {runSync} from "./query-shared.ts";
 import { inspectSteps } from "./query-inspect.ts";
 import { getLookup,loadArchGuide,searchIndexedFiles,saveGraphIndex } from "./store.ts";
@@ -107,13 +107,16 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
       for(let i=0;i<files.length && ranked.length<15;i++){
         if((names?.[i] ?? files[i].toLowerCase()).includes(tokens[0]) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
       }
-      return ranked;
+      // Prefer a literal file name over a stem (billing vs bill). Only
+      // broaden an empty shortlist when the token has an inflected form.
+      if(ranked.length || !/(?:ing|ed|s)$/.test(tokens[0]))return ranked;
     }
+    const has = guideMatcher(tokens);
     if(!names){names=files.map(file=>file.toLowerCase());normalizedInventories.set(files,names);}
     for (let i=0;i<files.length;i++) {
       const file=files[i],name=names[i];
       let score = (priorities.get(file) ?? 0) + Number(matches.has(file))*4 + Number(referenced.size > 0 && referenced.has(file)) + Number(dirty.size > 0 && dirty.has(file));
-      for (const token of tokens) if (name.includes(token)) score += 4;
+      for (let j = 0; j < tokens.length; j++) if (has(name, j)) score += 4;
       if(shadows.length){
         let count=0;
         for(const shadow of shadows)if(name.includes(shadow))count++;

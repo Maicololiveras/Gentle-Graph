@@ -201,7 +201,12 @@ function relationshipRows(relationships?:QueryRelationships):DisplayRow[] {
 export function formatDetailedInspect(matches:InspectResult[], trace:QueryTrace=matches[0]?.trace ?? {}):string {
   const first=matches[0];
   const prefix=[formatQueryTrace(trace)];
-  if(!first)return publish([...prefix,"No matching symbols."],[],3000,trace);
+  if(!first){
+    const message=trace.partialReasons?.length
+      ? "Search incomplete. No matches in the inspected subset."
+      : "No matching symbols.";
+    return publish([...prefix,message],[],3000,trace);
+  }
   if(first.alternatives)return publish([...prefix,"Ambiguous symbol. Inspect one file#symbol:"],first.alternatives.map(x=>row(x)),3000,trace);
   const rows=matches.flatMap(m=>m.literalReference
     ? [row(`Literal ${m.literalReference.name} ${m.symbol.file}:${m.literalReference.line} in ${m.symbol.name} L${m.symbol.line}-${m.symbol.endLine}`)]

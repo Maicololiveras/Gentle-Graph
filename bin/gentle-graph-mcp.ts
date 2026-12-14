@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import {setImmediate as nextTurn} from "node:timers/promises";
 import type { QueryReply } from "../lib/gentle-graph/query-session.ts";
 import type { GraphTool } from "../lib/gentle-graph/telemetry.ts";
 
@@ -125,6 +126,8 @@ async function query(graph: Engine, tool: GraphTool, args: ToolArgs, root: strin
   if (tool === "graph_impact") return graph.sessionQueryDetails({ kind: "impact", term: args.target, scope: args.scope, root }, signal);
   if (tool === "graph_register_pattern") {
     const { graphRegisterPattern } = await import("../lib/gentle-graph/index.ts");
+    // Let queued stdin cancellations run before the synchronous write.
+    await nextTurn();
     signal.throwIfAborted();
     const start = performance.now();
     const text = graph.formatPattern(graphRegisterPattern(args.domain, args.entry, args.guidance, args.files ?? [], root));
@@ -133,6 +136,7 @@ async function query(graph: Engine, tool: GraphTool, args: ToolArgs, root: strin
   }
   const start = performance.now();
   const { guardDiff } = await import("../lib/gentle-graph/diff-guard.ts");
+  signal.throwIfAborted();
   const { text, partial, reviewedCount } = guardDiff(root, args.paths);
   const workMs = performance.now() - start;
   return { text, mode: "diff", partial, cacheHit: null, indexed: reviewedCount, engineMs: workMs, bootMs: 0, workMs };
@@ -158,6 +162,7 @@ async function callTool(id: unknown, params: Message["params"]) {
     const start = performance.now();
     try {
       const reply = await query(graph, tool.name, args, root, controller.signal);
+      controller.signal.throwIfAborted();
       const text = displayText(graph, tool.name, reply);
       graph.writer.record(graph.queryEvent(tool.name, callId, root, SESSION_ID, null, performance.now() - start, { ...reply, text }));
       return success(id, { content: [{ type: "text", text }] });

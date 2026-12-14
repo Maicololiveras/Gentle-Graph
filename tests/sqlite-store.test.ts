@@ -121,3 +121,18 @@ it("refreshes JSON after an external replacement and reclaims an abandoned guide
   updateArchGuide(root,g=>{g.rules=["changed"];});
   assert.deepEqual(loadArchGuide(root).rules,["changed"]);assert.ok(!fs.existsSync(lock));
 });
+
+it("keeps short FTS terms exact while retaining longer prefixes", t => {
+  const root = fixture(t);
+  fs.mkdirSync(path.join(root,".gentle-graph"));
+  database(root).close();
+  const index = loadGraphIndex(root);
+  for (const file of ["db/user_id.ts","deliveries/items.ts","debug/report.ts"]) {
+    index.files[file] = node(file);
+  }
+  saveGraphIndex(root,index,new Set(Object.keys(index.files)));
+  assert.deepEqual(searchSqlFiles(root,"de"),[]);
+  assert.deepEqual(searchSqlFiles(root,"db"),["db/user_id.ts"]);
+  assert.deepEqual(searchSqlFiles(root,"id"),["db/user_id.ts"]);
+  assert.deepEqual(searchSqlFiles(root,"deliv"),["deliveries/items.ts"]);
+});

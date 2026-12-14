@@ -288,3 +288,17 @@ it('retains the primary symbol instead of a distant literal on overflow',t=>{
   fs.writeFileSync(path.join(root,'ops.ts'),lines.join('\n'));
   assert.equal(graphGuide('saveOrder shipOrder order_dispatch_state',{projectRoot:root}).recommendedModules[0]?.coordinate,'saveOrder L1-1');
 });
+
+it('finds inflected verbs through both the path shortlist and the module ranker', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guide-inflection-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  for (let i=0; i<505; i++) fs.writeFileSync(path.join(root, 'file'+i+'.ts'), 'export const x=0;');
+  fs.writeFileSync(path.join(root, 'offerVacancy.ts'), 'export function offerVacancy(){}');
+  fs.writeFileSync(path.join(root, 'flagBreach.ts'), 'export function flagBreach(){}');
+  execFileSync('git', ['init','-q'], {cwd:root});
+  execFileSync('git', ['add','.'], {cwd:root});
+  const first = (intent:string) => graphGuide(intent, {projectRoot:root}).recommendedModules[0]?.file;
+  assert.equal(first('Where is it offered?'), 'offerVacancy.ts');
+  assert.equal(first('What flags it?'), 'flagBreach.ts');
+  assert.equal(first('offerVacancy'), 'offerVacancy.ts');
+});
