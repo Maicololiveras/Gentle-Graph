@@ -4,6 +4,7 @@ import path from "node:path";
 export function sessionMetrics(sessions) {
   const totals = { input:0, output:0, cacheRead:0, cacheWrite:0, costUSD:0 };
   const models = new Set();
+  let additions=null;
   let failedTurn = false;
   let searchCalls = 0;
   let turns = 0, measuredTurns = 0, tokens = 0;
@@ -13,6 +14,9 @@ export function sessionMetrics(sessions) {
       const msg = JSON.parse(line).message;
       if (msg?.role !== "assistant") continue;
       turns++;
+      const text=Array.isArray(msg.content) ? msg.content.filter(item=>item.type==="text").map(item=>item.text).join("\n") : String(msg.content ?? "");
+      const claim=/^\s*`?Additions:[ \t]*([^\r\n`]+)`?\s*$/im.exec(text);
+      additions=claim ? (/^none\.?$/i.test(claim[1].trim()) ? "none" : "listed") : null;
       if (msg.model) models.add([msg.provider,msg.model].filter(Boolean).join("/"));
       if (["error","aborted"].includes(msg.stopReason)) failedTurn = true;
       for (const key of Object.keys(totals)) {
@@ -28,5 +32,5 @@ export function sessionMetrics(sessions) {
       }
     }
   }
-  return {totals, models, failedTurn, searchCalls, turns, measuredTurns, tokens, calls};
+  return {additions, totals, models, failedTurn, searchCalls, turns, measuredTurns, tokens, calls};
 }

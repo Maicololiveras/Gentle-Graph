@@ -76,7 +76,9 @@ test("captures tracked and new files around ignored modules without changing the
   fs.writeFileSync(path.join(root,"new [feature]"),Buffer.from([0,1,2,3]));
   fs.writeFileSync(path.join(root,"other.ignored"),"excluded");
   const status=git("status","--porcelain=v1","-z");
-  const patch=capturePatch(root).toString();
+  const files=[];
+  const patch=capturePatch(root,files).toString();
+  assert.deepEqual(files,[{file:"new [feature]",before:null,after:""}]);
   assert.match(patch,/deleted file mode/);
   assert.match(patch,/new \[feature\]/);
   assert.match(patch,/GIT binary patch/);
@@ -642,4 +644,48 @@ test("only delegated overrides the parent orchestrator mode in every arm",async(
 test("arm C pins the merged retrieval engine",async()=>{
  const {graphSHA}=await import('../scripts/bench-shell/abc.mjs');
  assert.equal(graphSHA,'19b599242e80eb370958122159f46c69138914d9');
+});
+
+test("controlled reuse preserves the default task and provisions isolated arm homes",async t=>{
+  const {profileArgs}=await import("../scripts/bench-shell/abc.mjs");
+  const {provisionControlled}=await import("../scripts/bench-shell/controlled-reuse.mjs");
+  const original=profileArgs(["shell"]);
+  const selected=profileArgs(["--profile","controlled-reuse","shell"]);
+  assert.deepEqual(selected,{...original,profile:"controlled-reuse"});
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"abc-controlled-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  for(const arm of ["A","B","C"]){
+    const home=path.join(root,arm);
+    provisionControlled(home);
+    const config=JSON.parse(fs.readFileSync(path.join(home,"profiles.json"),"utf8"));
+    assert.deepEqual(config.profiles[config.active],{});
+    assert.deepEqual(config.workflow[config.active],{orchestratorMode:"organic",controlledEngineering:true});
+    assert.throws(()=>provisionControlled(home),{code:"EEXIST"});
+  }
+});
+
+test("controlled reuse reports review candidates and reads only the final assistant claim",async t=>{
+  const {default:ts}=await import("typescript");
+  const {reviewAdditions}=await import("../scripts/bench-shell/controlled-reuse.mjs");
+  const {sessionMetrics}=await import("../scripts/bench-shell/session-metrics.mjs");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"abc-claim-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const transcript=path.join(root,"messages.jsonl");
+  const turn=text=>JSON.stringify({message:{role:"assistant",content:[{type:"text",text}]}})+"\n";
+  fs.writeFileSync(transcript,turn("Additions: none")+turn("Done"));
+  assert.equal(sessionMetrics(root).additions,null);
+  fs.appendFileSync(transcript,turn("Done\n`Additions: none`"));
+  const before="function original(){return load()}";
+  const files=[
+    {file:"store.ts",before,after:before+"\nfunction wrap(){return load()}\nwrap()"},
+    {file:"types.ts",before:null,after:"interface Result {}\nlet x:Result;"},
+    {file:"tests/store.test.ts",before:null,after:before}
+  ];
+  const review=reviewAdditions(ts,files,sessionMetrics(root).additions);
+  assert.equal(review.reviewNone,true);
+  assert.deepEqual(review.newFiles,["types.ts","tests/store.test.ts"]);
+  assert.deepEqual(review.singleUse,["store.ts#wrap","types.ts#Result"]);
+  assert.deepEqual(review.duplicates,[["store.ts#original","store.ts#wrap"]]);
+  assert.equal(reviewAdditions(ts,files,"listed").reviewNone,false);
+  assert.equal(reviewAdditions(ts,[],"none").reviewNone,false);
 });

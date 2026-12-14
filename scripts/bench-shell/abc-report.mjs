@@ -37,6 +37,10 @@ export function reportABC(manifest){
       ...tools.map(t=>[t,...group.map(r=>String(r.tools[t]??0)+" ("+(r.nested[t]??0)+" anidadas)")]),
       ["Búsquedas",...group.map(r=>r.searches)],["Uso del grafo",...group.map(r=>r.graphUsed?"sí":"no")]
     ]));
+    if(manifest.profile==="controlled-reuse")lines.push("",table(
+      ["Brazo","Additions","Archivos nuevos","Declaraciones","Uso único","Cuerpos iguales","Revisar none"],
+      group.map(({arm,reuse:r})=>[arm,r?.claim,r?.newFiles.length,r?.declarations.length,r?.singleUse.length,r?.duplicates.length,r && (r.reviewNone?"sí":"—")])
+    ));
     if(manifest.profile==='delegated')for(const row of group){
       lines.push('',`Verify (${row.arm})`,row.verifyIntervals?.length?table(['Tarea','Inicio','Fin','Duración (ms)','graph_guard_diff','read','Búsquedas'],row.verifyIntervals.map(v=>[v.id,v.startedAt,v.endedAt,v.durationMs,v.guardCalls,v.reads,v.searches])):'No medido');
     }

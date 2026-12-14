@@ -4,7 +4,7 @@ import path from "node:path";
 import {execFileSync} from "node:child_process";
 import {setTimeout as delay} from "node:timers/promises";
 
-export function capturePatch(cwd) {
+export function capturePatch(cwd,files) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "abc-patch-"));
   const exclusions = ["node_modules", ".gentle-graph", ".codegraph"].map(p => ":(top,exclude)" + p);
   const options = {cwd, windowsHide:true, maxBuffer:64*1024*1024};
@@ -16,6 +16,15 @@ export function capturePatch(cwd) {
     const env = {...process.env, GIT_INDEX_FILE:index};
     const paths = git(["ls-files","--others","--exclude-standard","-z","--",".",...exclusions], {env});
     if (paths.length) git(["--literal-pathspecs","add","-N","--pathspec-from-file=-","--pathspec-file-nul"], {env,input:paths});
+    if(files){
+      const changes=git(["diff","--name-status","-z","--no-renames","--ita-invisible-in-index","--diff-filter=AM","HEAD","--",".",...exclusions],{env}).toString().split("\0");
+      for(let i=0;i+1<changes.length;i+=2){
+        const file=changes[i+1], full=path.join(cwd,file);
+        const source=/\.[cm]?tsx?$/.test(file) && fs.lstatSync(full).isFile();
+        const before=changes[i]==="A" ? null : source ? git(["show","HEAD:"+file],{env}).toString() : "";
+        files.push({file,before,after:source ? fs.readFileSync(full,"utf8") : ""});
+      }
+    }
     return git(["diff","--no-ext-diff","--binary","HEAD","--",".",...exclusions], {env});
   } finally {
     fs.rmSync(temp,{recursive:true,force:true});

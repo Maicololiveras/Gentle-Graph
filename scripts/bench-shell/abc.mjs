@@ -1,3 +1,5 @@
+import {createRequire} from "node:module";
+import {provisionControlled, reviewAdditions} from "./controlled-reuse.mjs";
 import {provisionProfile} from "./delegated/profile.mjs";
 import {confirmedEdits,replayGuides,transcriptEvents} from "./guide-replay.mjs";
 import fs from "node:fs";
@@ -16,7 +18,8 @@ import {reportABC} from "./abc-report.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const graphRepo = path.resolve(here, "../..");
-export const graphSHA = "19b599242e80eb370958122159f46c69138914d9";
+export {historicalGraph as graphSHA};
+const historicalGraph = "19b599242e80eb370958122159f46c69138914d9";
 const shellSHA = "c9b59eab57a56224c76b99e1caa9bb94cb113dc8";
 const model = process.env.GENTLE_BENCH_MODEL || defaultRoute.model;
 const thinking = process.env.GENTLE_BENCH_THINKING || defaultRoute.thinking;
@@ -40,9 +43,9 @@ export function parentEnvironment(profile,env){
 export function profileArgs(argv){
   const args=[...argv],i=args.indexOf("--profile");
   const profile=i===-1?"default":args[i+1];
-  if(!["default","multilayer","delegated"].includes(profile))throw Error("Use --profile default, multilayer or delegated.");
+  if(!["default","multilayer","delegated","controlled-reuse"].includes(profile))throw Error("Use --profile default, multilayer, delegated or controlled-reuse.");
   if(i!==-1)args.splice(i,2);
-  const base=profile==="default"?here:path.join(here,profile);
+  const base=profile==="default" || profile==="controlled-reuse"?here:path.join(here,profile);
   return {profile,args,taskFile:path.join(base,"task.txt"),verifier:path.join(base,"verify.mjs")};
 }
 function verify(cwd,env,args,file){
@@ -97,7 +100,7 @@ function checkIndex(cgDir,arm){
 
 export async function runABC(argv){
   if(argv.includes("--help")){
-    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset GENTLE_ABC_MCP_CONFIG and CODEGRAPH_PREPARE_ARGV: ABC uses the pinned native pi-codegraph package and CLI initializer. NODE_EXTRA_CA_CERTS, NODE_USE_SYSTEM_CA and Node environment proxy settings are passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
+    console.log("node scripts/bench-gentle-shell.mjs --abc SHELL_REPO [--profile default|multilayer|delegated|controlled-reuse] [--preflight-only | --cleanup-check]\nRequires Windows, Node 24, installed Shell node_modules and Pi 1.6.0 (GENTLE_ABC_PI_PACKAGE overrides the package directory).\nSet GENTLE_ABC_PI_CODEGRAPH to the clean pinned pi-codegraph checkout and GENTLE_ABC_CODEGRAPH_PREFIX to the local npm prefix for CodeGraph 1.6.4. Optionally set GENTLE_ABC_OUTPUT_DIR to the evidence parent directory.\nUnset GENTLE_ABC_MCP_CONFIG and CODEGRAPH_PREPARE_ARGV: ABC uses the pinned native pi-codegraph package and CLI initializer. NODE_EXTRA_CA_CERTS, NODE_USE_SYSTEM_CA and Node environment proxy settings are passed to measured Pi sessions only.\nUse --cleanup-check for offline RPC checks with no OAuth or model sessions. Other runs, including --preflight-only, require interactive Codex device authorization.");
     return;
   }
   if(process.env.CODEGRAPH_PREPARE_ARGV!==undefined)
@@ -107,6 +110,8 @@ export async function runABC(argv){
   const cleanupCheck=argv.includes("--cleanup-check");
   const only=cleanupCheck || argv.includes("--preflight-only");
   const {profile,args:profiledArgs,taskFile,verifier}=profileArgs(argv);
+  const harnessSHA=git(graphRepo,"rev-parse","HEAD").trim();
+  const graphSHA=profile==="controlled-reuse" ? harnessSHA : historicalGraph;
   const positional=profiledArgs.filter(a=>a!=="--preflight-only" && a!=="--cleanup-check");
   if(positional.length!==1 || process.platform!=="win32" || process.versions.node.split(".")[0]!=="24")
     throw Error("ABC requires Windows, Node 24 and the path to the Gentle Shell checkout; use --abc --help.");
@@ -136,7 +141,7 @@ export async function runABC(argv){
     if(git(dest,"rev-parse","HEAD").trim()!==sha)throw Error("Unexpected HEAD at "+dest);
     fs.symlinkSync(modules,path.join(dest,"node_modules"),"junction");
   }
-  const manifest={out,profile,graphSHA,shellSHA,harnessSHA:git(graphRepo,"rev-parse","HEAD").trim(),model,thinking,
+  const manifest={out,profile,graphSHA,shellSHA,harnessSHA,model,thinking,
     os:os.version()+" "+os.release()+" "+os.arch(),node:process.version,pi,piPackage:pkg,piBin:bin,piRuntime:cli,modules,typescript:ts,
     piCodegraph:{...piCodegraphPin},codegraph:codegraphVersion,binary:codegraph.binary,orders,arms:names,rows:[]};
   const environments=[];
@@ -163,6 +168,7 @@ export async function runABC(argv){
       save(path.join(agent,"settings.json"),settings);
       const env=armEnvironment({cwd,home,agent,profile,arm,folder,binDir:codegraph.binDir,cleanupCheck});
       fs.mkdirSync(env.TEMP,{recursive:true});
+      if(profile==="controlled-reuse")provisionControlled(env.GENTLE_PI_CONFIG_HOME);
       const verifiedCodegraph=arm==="B"?verifyCodegraphPath(codegraph,cwd,env):undefined;
       if(profile==="delegated"){
         provisionProfile(env.GENTLE_PI_CONFIG_HOME,route);
@@ -205,6 +211,7 @@ export async function runABC(argv){
         {...env,GENTLE_ABC_PROBE:"1"},path.join(folder,"preflight.log"),await accessForPi(),true,job,arm==="B"?240_000:undefined),{expectWitness:true});
       if(status!==0)throw Error("Pi preflight failed at "+folder);
       const state=read(path.join(folder,"preflight-tools.json"));
+      if(profile==="controlled-reuse" && !state.controlled)throw Error("Controlled Engineering inactive at "+folder);
       if(!state.available || !checkTools(state,arm,[],route))throw Error("Invalid model, reasoning, host or graph loadout at "+folder);
       if(profile==="delegated" && r===0){
         const {checkRoles}=await import("./delegated/preflight.mjs");
@@ -335,10 +342,15 @@ export async function runMeasuredArm(e,{profile,manifest,modules,verifier,retain
   manifest.rows.push(row);
   save(path.join(folder,"results.json"),row);
   reportABC(manifest);
-  const patch=capturePatch(cwd);
+  const files=profile==="controlled-reuse" ? [] : undefined;
+  const patch=capturePatch(cwd,files);
   fs.writeFileSync(path.join(folder,"changes.patch"),patch);
   row.patchBytes=patch.length;
-  row.valid=exit===0 && tests===0 && typecheck===0 && !!state && checkTools(state,arm,[...events,...successes],route) &&
+  if(files){
+    const ts=createRequire(import.meta.url)(path.join(modules,"typescript"));
+    row.reuse=reviewAdditions(ts,files,metric.additions);
+  }
+  row.valid=(!files || state?.controlled===true) && exit===0 && tests===0 && typecheck===0 && !!state && checkTools(state,arm,[...events,...successes],route) &&
     !metric.failedTurn && metric.models.size===1 && metric.models.has(model) && row.tokens>0;
   save(path.join(folder,"results.json"),row);
   reportABC(manifest);
