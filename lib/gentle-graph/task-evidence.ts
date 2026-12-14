@@ -3,9 +3,12 @@ import {formatPackedGuide,guideRead,guideTraceReserve,type GuidePublication} fro
 import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
-import {execFileSync} from "node:child_process";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 import {diskHead} from "./git-head.ts";
 import {rootLayout} from "./clean-index.ts";
+
+const runGit = promisify(execFile);
 
 // Read the ref and ownership on every pack, even for cached worktrees.
 const verified = new Map<string,{revision:string; ownership:string}>();
@@ -22,16 +25,21 @@ function ownershipStamp(root:string){
     }).join("\n");
   }catch{return;}
 }
-function evidenceHead(root:string){
+async function evidenceHead(root:string){
   const observed=diskHead(root),ownership=observed && ownershipStamp(root);
   const cached=verified.get(root);
   if(ownership && cached && cached.revision===observed && cached.ownership===ownership)return observed;
-  const gitHead=(options:string[])=>execFileSync("git",[...options,"rev-parse","--verify","HEAD"],{cwd:root,encoding:"utf8",windowsHide:true,timeout:1000,stdio:["ignore","pipe","ignore"]}).trim();
+  async function gitHead(options:string[]){
+    const {stdout}=await runGit("git",[...options,"rev-parse","--verify","HEAD"],{
+      cwd:root,encoding:"utf8",windowsHide:true,timeout:1000
+    });
+    return stdout.trim();
+  }
   if(observed && ownership){
     // Reset the allow-list for this probe only. Never memoize an answer
     // that depends on a revocable safe.directory exception.
     try{
-      const revision=gitHead(["-c","safe.directory="]);
+      const revision=await gitHead(["-c","safe.directory="]);
       if(observed===revision){
         verified.delete(root);
         if(verified.size>=8)verified.delete(verified.keys().next().value!);
@@ -61,7 +69,7 @@ function legacySources(guide:string):GuideSource[]{
     return match ? [{file:match[1],symbol:match[2],start:+match[3],end:+match[4],associatedTest:line.match(/ test (.+)$/)?.[1]}] : [];
   });
 }
-export function packEvidence(root:string,guide:string|GuideSource[],budget=6000){
+export async function packEvidence(root:string,guide:string|GuideSource[],budget=6000){
   const entries:Entry[]=[],tests:Entry[]=[];
   for(const {file,symbol,start,end,associatedTest:test,testRange} of typeof guide==="string"?legacySources(guide):guide){
     const sha256=fingerprint(root,file);
@@ -77,7 +85,7 @@ export function packEvidence(root:string,guide:string|GuideSource[],budget=6000)
   entries.push(...tests);
   if(!entries.length)return "";
   let revision:string;
-  try{revision=evidenceHead(root);}
+  try{revision=await evidenceHead(root);}
   catch{return "";}
   while(entries.length){
     const block=prefix+JSON.stringify({revision,entries});
@@ -86,7 +94,7 @@ export function packEvidence(root:string,guide:string|GuideSource[],budget=6000)
   }
   return "";
 }
-export function packGuideEvidence(root:string,text:string,{sources,headerLines}:{sources:GuideSource[];headerLines:number},budget:number){
+export async function packGuideEvidence(root:string,text:string,{sources,headerLines}:{sources:GuideSource[];headerLines:number},budget:number){
   const owner=sources[0];
   if(!owner)return text;
   const coordinate=({file,symbol,start,end}:GuideSource)=>`${file} ${symbol} L${start}-${end}`;
@@ -96,7 +104,7 @@ export function packGuideEvidence(root:string,text:string,{sources,headerLines}:
   if(!header.includes(read))return text;
   for(;;){
     const visible=sources.filter(s=>header.some(row=>hasRow(row,coordinate(s))));
-    const block=packEvidence(root,visible,budget-Buffer.byteLength(header.join("\n"))-1);
+    const block=await packEvidence(root,visible,budget-Buffer.byteLength(header.join("\n"))-1);
     if(block){
       let bytes=Buffer.byteLength([...header,...tail,block].join("\n"));
       while(bytes>budget && tail.length)bytes-=1+Buffer.byteLength(tail.pop()!);
@@ -113,9 +121,9 @@ export function packGuideEvidence(root:string,text:string,{sources,headerLines}:
   }
 }
 
-export function packTracedGuideEvidence(root:string,text:string,publication:GuidePublication,trace:QueryTrace,budget:number){
+export async function packTracedGuideEvidence(root:string,text:string,publication:GuidePublication,trace:QueryTrace,budget:number){
   const reserved=guideTraceReserve(text,publication,trace);
-  const packed=packGuideEvidence(root,text,publication,Math.max(0,budget-reserved));
+  const packed=await packGuideEvidence(root,text,publication,Math.max(0,budget-reserved));
   return formatPackedGuide(text,packed,publication,trace,budget);
 }
 

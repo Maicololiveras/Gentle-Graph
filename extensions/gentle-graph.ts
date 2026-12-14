@@ -4,11 +4,7 @@ import {queryEvent,telemetryWriter,type GraphTool} from "../lib/gentle-graph/tel
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { appendSystemPromptOnce } from "../lib/append-system-prompt.ts";
-import {
-	graphRegisterPattern,
-} from "../lib/gentle-graph/index.ts";
 import {clearGitSession} from "../lib/gentle-graph/git-scope.ts";
-import { clearMemoryCache } from "../lib/gentle-graph/store.ts";
 
 import { formatDetailedImpact, formatDetailedInspect, formatPackedGuide, formatPattern } from "../lib/gentle-graph/format.ts";
 
@@ -76,6 +72,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
       console.warn("Gentle Graph could not configure subagent tools:", error.message);
     }
   });
+  let storeLoaded = false;
   const writer = telemetryWriter();
   const routes = new Map<string, {name:string; via:boolean | null}>();
   pi.on("tool_execution_start", event => {
@@ -127,7 +124,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
       if(!reply.trace)return reply;
       if(process.env.GENTLE_PI_AGENTS_CHILD==="1" && reply.publication){
         const {packTracedGuideEvidence}=await import("../lib/gentle-graph/task-evidence.ts");
-        return {...reply,text:packTracedGuideEvidence(root,reply.text,reply.publication,reply.trace,budget)};
+        return {...reply,text:await packTracedGuideEvidence(root,reply.text,reply.publication,reply.trace,budget)};
       }
       return {...reply,text:formatPackedGuide(reply.text,reply.text,reply.publication,reply.trace,budget)};
       });
@@ -181,6 +178,8 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 			const root = resolveRoot(projectRoot,ctx?.cwd);
 			return timedQuery(_toolCallId, "graph_register_pattern", root, ctx?.sessionManager?.getSessionId?.(),async () => {
         const start = performance.now();
+        const {graphRegisterPattern} = await import("../lib/gentle-graph/index.ts");
+        storeLoaded = true;
         const text = formatPattern(graphRegisterPattern(domain,entry,guidance,files??[],root));
         const workMs = performance.now() - start;
         return {text, mode:"register", cacheHit:null, indexed:0, partial:false, engineMs:workMs, bootMs:0, workMs};
@@ -208,6 +207,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
       return timedQuery(id,"graph_guard_diff",root,ctx?.sessionManager?.getSessionId?.(),async()=>{
         const start=performance.now();
         const {guardDiff}=await import("../lib/gentle-graph/diff-guard.ts");
+        storeLoaded = true;
         const {text,partial,reviewedCount}=guardDiff(root,(params as {paths?:string[]}).paths);
         const workMs=performance.now()-start;
         return {text,mode:"diff",partial,cacheHit:null,indexed:reviewedCount,engineMs:workMs,bootMs:0,workMs};
@@ -238,6 +238,6 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
         await writer.close();
         routes.clear();
 		clearGitSession();
-		clearMemoryCache();
+		if (storeLoaded) (await import("../lib/gentle-graph/store.ts")).clearMemoryCache();
 	});
 }

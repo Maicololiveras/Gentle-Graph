@@ -66,7 +66,7 @@ it("protects the first three guide rows and read coordinates without spawning Gi
   assert.ok(Buffer.byteLength(rendered)<=1199);
 });
 
-it("reserves checkout metadata and counts the rows left by final evidence packing",t=>{
+it("reserves checkout metadata and counts the rows left by final evidence packing",async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gg-traced-pack-"));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:6,retryDelay:100}));
   const git=(...args:string[])=>child.execFileSync("git",args,{cwd:root,stdio:"pipe",windowsHide:true});
@@ -78,7 +78,7 @@ it("reserves checkout metadata and counts the rows left by final evidence packin
   git("add",".");git("-c","user.name=Graph Test","-c","user.email=test@example.invalid","commit","--no-gpg-sign","-qm","fixture");
   const g:GuideRecommendation={intent:"proof",projectRoot:root,recommendedModules:files.map(file=>({file,score:1,exports:["proof"],reuseNotes:[],boundaries:[],coordinate:"proof L1-1",range:{symbol:"proof",start:1,end:1}})),matchingPatterns:[],relevantDocs:[],suggestedPath:[],stalePatternsWarning:[]};
   const publication=guidePublication(g);
-  const packed=packTracedGuideEvidence(root,publication.text,publication,trace,600);
+  const packed=await packTracedGuideEvidence(root,publication.text,publication,trace,600);
   assert.ok(Buffer.byteLength(packed)<=600);
   assert.match(packed,/^Checkout: feature@abcdef1/m);
   assert.match(packed,/^read\(/m);

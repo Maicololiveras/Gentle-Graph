@@ -213,7 +213,7 @@ it('only resolves test ranges for rows that survive the publication budget',t=>{
   }finally{fs.readFileSync=original;}
 });
 
-it('drops the optional caller before a feasible primary exact test range',t=>{
+it('drops the optional caller before a feasible primary exact test range',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'guide-tight-range-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const dir='界'.repeat(25),short='界'.repeat(20);
@@ -231,7 +231,7 @@ it('drops the optional caller before a feasible primary exact test range',t=>{
   const row=`${primary} <- ${caller}:2 test ${test} L3-5`;
   const publication={headerLines:2,sources:[{file:owner,symbol:'saveOrder',start:1,end:3,associatedTest:test,testRange:{symbol:'orders',start:3,end:5}}]};
   for(const cap of [1199,3000]){
-    const packed=packGuideEvidence(root,`${row}\n${read}`,publication,cap);
+    const packed=await packGuideEvidence(root,`${row}\n${read}`,publication,cap);
     assert.ok(Buffer.byteLength(packed)<=cap,packed);
     assert.match(packed.split('\n')[0],/test t\.test\.ts L3-5$/);
     assert.ok(packed.split('\n').includes(read));
