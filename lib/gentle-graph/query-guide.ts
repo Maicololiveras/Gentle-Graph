@@ -98,7 +98,6 @@ const normalizedInventories=new WeakMap<string[],string[]>();
 function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, dirty:Set<string>, matches:Set<string>, onlyTests:boolean, priorities = new Map<string,number>(), shadows:string[]=[]){
     if (onlyTests && !words.length) words=["test"];
     const tokens = words.includes("configuration") ? [...words, "config"] : words;
-    const has = guideMatcher(tokens);
     const ranked: { file: string; score: number }[] = [];
     const pathOnly = !priorities.size && !matches.size && !referenced.size && !dirty.size;
     let names=normalizedInventories.get(files);
@@ -106,10 +105,13 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
     // walk the rest of a large inventory even after its stable top 15 is full.
     if(pathOnly && tokens.length===1 && !shadows.length){
       for(let i=0;i<files.length && ranked.length<15;i++){
-        if(has(names?.[i] ?? files[i].toLowerCase(), 0) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
+        if((names?.[i] ?? files[i].toLowerCase()).includes(tokens[0]) && guideTest(files[i])===onlyTests)ranked.push({file:files[i],score:4});
       }
-      return ranked;
+      // Prefer a literal file name over a stem (billing vs bill). Only
+      // broaden an empty shortlist when the token has an inflected form.
+      if(ranked.length || !/(?:ing|ed|s)$/.test(tokens[0]))return ranked;
     }
+    const has = guideMatcher(tokens);
     if(!names){names=files.map(file=>file.toLowerCase());normalizedInventories.set(files,names);}
     for (let i=0;i<files.length;i++) {
       const file=files[i],name=names[i];
