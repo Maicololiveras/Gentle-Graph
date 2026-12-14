@@ -109,8 +109,8 @@ it("keeps a test with a never-invoked nested helper path-only",t=>{
   });
 });
 
-for(const inventory of ["tracked","untracked","staged","unstaged"]){
-  it(`rejects malformed raw bytes in the ${inventory} inventory without attributing a boundary to a decoy`,t=>{
+for(const inventory of [" M","??","M ","MM"]){
+  it(`rejects malformed raw bytes in status "${inventory}" without attributing a boundary to a decoy`,t=>{
     const {root,git,write,read,commit}=fixture(t);
     fs.mkdirSync(path.join(root,"domain"));
     fs.mkdirSync(path.join(root,"infrastructure"));
@@ -123,15 +123,9 @@ for(const inventory of ["tracked","untracked","staged","unstaged"]){
     const before=git("status","--porcelain=v1","-z");
     let injected=0;
     interceptGit(t,args=>{
-      if(!args.includes("-z") || (args[0]!=="ls-files" && !args.includes("--name-only")))return;
-      let observed="unstaged";
-      if(args[0]==="ls-files")observed="untracked";
-      else if(args.includes("--cached"))observed="staged";
-      else if(args.includes("HEAD"))observed="tracked";
-      if(observed!==inventory)return;
+      if(!args.includes("--untracked-files=all") || !args.includes("-z"))return;
       injected++;
-      const valid=inventory==="tracked" || inventory==="staged"?"changed.ts\0":"";
-      return Buffer.concat([malformedPath("domain/decoy-"),Buffer.from(valid)]);
+      return Buffer.concat([malformedPath(inventory+" domain/decoy-"),Buffer.from("M  changed.ts\0")]);
     });
     const result=read();
     assert.equal(injected,1);
@@ -493,4 +487,52 @@ it("bounds map output and discloses how many discovered rows were omitted",t=>{
   assert(shown && +shown[1]>0 && +shown[1]<40,result.text);
   assert.match(result.text,/map output budget reached/);
   assert(Buffer.byteLength(result.text)<1800,result.text);
+});
+
+it("scopes a dirty checkout before parsing, keeping tracked edits first within both map limits",t=>{
+  const {root,write,git,commit,read}=fixture(t);
+  write("z.ts","export function total(){return 1;}\n");
+  commit();
+  write("z.ts","export function total(){return 2;}\n");
+  git("add","z.ts");
+  fs.mkdirSync(path.join(root,"odd"));
+  const suffix="x".repeat(100);
+  for(let i=0;i<16;i++){
+    write(`odd/${i}.ts`,`export function unrelated${i}_${suffix}(){return 0;}\n`);
+  }
+  write("odd/huge.ts","x".repeat(262145));
+  write("new file.ts","export function added(){}\n");
+  const inventories:string[]=[];
+  interceptGit(t,args=>{
+    if(args.includes("status") || args.includes("--name-only") || args.includes("ls-files"))inventories.push(args.join(" "));
+    return undefined;
+  });
+  const selected=guardDiff(root,["new file.ts","z.ts","z.ts"]);
+  assert.equal(inventories.length,1);
+  assert.match(inventories[0],/core.fsmonitor=false status/);
+  assert.equal(selected.reviewedCount,2);
+  assert.match(selected.text,/Changed z.ts#total/);
+  assert.match(selected.text,/Changed new file.ts#added/);
+  assert.doesNotMatch(selected.text,/odd\/|256 KiB|map limit/);
+  const full=read();
+  assert.match(full.text,/changed source map limit reached/);
+  assert.match(full.text,/map output budget reached/);
+  assert.match(full.text,/Changed z.ts#total/);
+  assert.equal(guardDiff(root,[]).reviewedCount,0);
+});
+
+it("resolves exact paths relative to a nested project and excludes unrelated overlap",t=>{
+  const {root,write,commit,git}=fixture(t);
+  fs.mkdirSync(path.join(root,"app"));
+  write("app/model.ts","export function model(){return 1;}\n");
+  write("app/other.ts","export function other(){return 1;}\n");
+  commit();
+  write("app/model.ts","export function model(){return 2;}\n");
+  write("app/other.ts","export function other(){return 2;}\n");
+  git("add","app/other.ts");
+  write("app/other.ts","export function other(){return 3;}\n");
+  const result=guardDiff(path.join(root,"app"),["model.ts"]);
+  assert.equal(result.reviewedCount,1);
+  assert.match(result.text,/Changed model.ts#model/);
+  assert.doesNotMatch(result.text,/overlap|other.ts/);
 });

@@ -33,7 +33,7 @@ it('keeps verify recovery tools when worker evidence has no fresh read coordinat
     assert.equal(await prompt(normal,role),read+'\n'+test);
     assert.equal(await prompt(reduced,role),read);
   }
-  const guard='tools.graph_guard_diff({})';
+  const guard='tools.graph_guard_diff({paths}) for known task files, otherwise tools.graph_guard_diff({})';
   await t.test('Verify advertises the guard without an envelope',async()=>{
     assert.equal(await prompt('', 'verify', true), guard+'\n\n'+hints);
   });

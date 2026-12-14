@@ -1,7 +1,11 @@
 # Post-edit verification map
 
 In Verify, when the loadout selects `graph_guard_diff`, call
-`tools.graph_guard_diff({})` via codemode. The hint stays available even if the
+`tools.graph_guard_diff({paths: ["src/billing.ts"]})` via codemode when you know
+the full list of edited files. Use exact project-relative paths with forward slashes.
+For an unknown scope, call `tools.graph_guard_diff({})` to include all changes.
+The guard maps tracked edits first and can still find related tests outside the selection.
+The hint stays available even if the
 task includes fresh `GG-EVIDENCE/1` read coordinates. The guard reports existing
 boundary and registered-pattern findings first, then maps the edits to symbols,
 callers, public contracts, and related tests. It does not run tests or replace

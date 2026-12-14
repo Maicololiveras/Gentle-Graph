@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import {detectArchitecture} from "./arch-detector.ts";
-import {gitStrictPathsSync} from "./git-scope.ts";
+import {rootLayout} from "./clean-index.ts";
+import {gitStrictPathsSync,gitTextSync} from "./git-scope.ts";
 import {isIndexableFile,parseSourceFile,resolveImport} from "./languages/registry.ts";
 import {loadArchGuide} from "./store.ts";
 import {postEditMap,safeGitPath,sourceLimit,mapFileLimit,type Source} from "./diff-map.ts";
@@ -20,28 +21,54 @@ function localFile(root:string,file:string){
   }catch{/* A deletion is still considered when checking registered patterns. */}
 }
 
-export function guardDiff(projectRoot:string) {
+function inventory(root:string, requested:string[]|undefined, reasons:Set<string>){
+  const scope=requested && new Set(requested);
+  const tracked=new Set<string>();
+  const untracked=new Set<string>();
+  const mixed=new Set<string>();
+  try {
+    const status=gitStrictPathsSync(root,["-c","core.fsmonitor=false","status","--porcelain=v1","-z",
+      "--no-renames","--untracked-files=all","--","."]);
+    // Porcelain always uses checkout-relative paths, even for a nested project.
+    const prefix=rootLayout(root)?.prefix ?? gitTextSync(root,["rev-parse","--show-prefix"])?.replace(/\n$/,"");
+    if(!status || prefix===undefined)throw new Error("Git inventory unavailable");
+    if(status.malformed)reasons.add("unrepresentable Git path");
+    for(const row of status.paths){
+      const name=row.slice(3);
+      const file=name.slice(prefix.length);
+      if(row[2]!==" " || !name.startsWith(prefix) || !safeGitPath(file)){
+        reasons.add("unrepresentable Git path");
+        continue;
+      }
+      if(scope && !scope.has(file))continue;
+      if(row.startsWith("?? ")){
+        untracked.add(file);
+      }else{
+        tracked.add(file);
+        if(row[0]!==" " && row[1]!==" ")mixed.add(file);
+      }
+    }
+    // Status alone cannot distinguish a staged edit reverted in the worktree.
+    if(mixed.size){
+      const net=gitStrictPathsSync(root,["diff","--relative","--name-only","--no-renames","-z","HEAD","--","."]);
+      if(!net || net.malformed)reasons.add("net worktree diff unavailable");
+      else{
+        const changed=new Set(net.paths);
+        for(const file of mixed)if(!changed.has(file))tracked.delete(file);
+      }
+    }
+  }catch{
+    reasons.add(mixed.size?"net worktree diff unavailable":"tracked diff unavailable and untracked inventory unavailable");
+  }
+  // A staged deletion can reappear as an untracked file at the same path.
+  const touched=new Set([...tracked,...untracked]);
+  return {touched,untracked,overlap:mixed.size>0 || touched.size<tracked.size+untracked.size};
+}
+
+export function guardDiff(projectRoot:string, requestedPaths?:string[]) {
   const root=fs.realpathSync(projectRoot);
   const reasons=new Set<string>();
-  function inventory(label:string,args:string[]){
-    try {
-      const result=gitStrictPathsSync(root,args);
-      if(result){
-        if(result.malformed)reasons.add("unrepresentable Git path");
-        return result.paths.filter(file=>{
-          if(safeGitPath(file))return true;
-          reasons.add("unrepresentable Git path");
-          return false;
-        });
-      }
-    }catch{/* Keep the other inventories available. */}
-    reasons.add(`${label} unavailable`);
-    return [];
-  }
-  const names=["--relative","--name-only","--no-renames","-z"];
-  const tracked=inventory("tracked diff",["diff",...names,"HEAD","--","."]);
-  const untracked=new Set(inventory("untracked inventory",["ls-files","--others","--exclude-standard","-z","--","."]));
-  const touched=new Set([...tracked,...untracked]);
+  const {touched,untracked,overlap}=inventory(root,requestedPaths,reasons);
   const changed=[...touched];
   const sources=new Map<string,Source>();
   let reviewedCount=0;
@@ -88,17 +115,11 @@ export function guardDiff(projectRoot:string) {
       findings.add(`Stale pattern: ${pattern.entry}`);
   }
   const lines=[...findings].slice(0,3).map(line=>line.replace(/[\r\n]/g," "));
-  const staged=inventory("staged inventory",["diff","--cached",...names,"--","."]);
-  let mapOverlap=false;
-  if(staged.length){
-    const unstaged=new Set(inventory("unstaged inventory",["diff",...names,"--","."]));
-    mapOverlap=staged.some(file=>unstaged.has(file) || untracked.has(file) || !touched.has(file));
-  }
-  // Inventory failures still qualify the boundary verdict; overlap only qualifies the map.
   if(!lines.length && changed.length && !reasons.size)lines.push("No boundary findings in changed files.");
-  if(mapOverlap)reasons.add("staged and unstaged edits may overlap; net worktree ranges only");
+  if(overlap)reasons.add("staged and unstaged edits may overlap; net worktree ranges only");
   if(changed.some(isIndexableFile) || reasons.size)lines.push(...postEditMap(root,changed,untracked,sources,localFile,reasons));
   if(reasons.size)lines.push(`Partial review: ${reviewedCount}/${changed.length} known paths; ${[...reasons].join(", ")}.`);
+  if(requestedPaths)lines.unshift(`Scoped review: ${changed.length} changed paths matched.`);
   return {text:lines.join("\n") || "No changes.",
     partial:reasons.size>0,reviewedCount};
 }
