@@ -21,6 +21,12 @@ registerHooks({load(url,context,next){
       .replace('sessions.set(root,s);','if(migrating)globalThis.guideSpan("migration",migrateStart);sessions.set(root,s);');
   }
   if(url.endsWith("/store.ts") || url.endsWith("/store-sqlite.ts")){
+    // Windows may publish the first JSON index without calling persistIndex.
+    // Exclude the idle timer and let the synchronous fallback time itself.
+    if(source.includes("const done=idle.then(async()=>{"))source=source.replace('const done=idle.then(async()=>{',
+      'const done=idle.then(async()=>{const publicationStart=performance.now();')
+      .replace('onPublished?.(published);',
+        'globalThis.guideSpan("saveIndex",publicationStart);onPublished?.(published);');
     source=source.replaceAll('require("node:sqlite")','globalThis.guideTrace("nativeModule",()=>require("node:sqlite"))');
     source=source.replace('fs.openSync(file,"wx")','path.basename(file)==="guide.lock"?globalThis.guideTrace("guideLockAcquire",()=>fs.openSync(file,"wx")):fs.openSync(file,"wx")');
     source=source.replace(/(function (?:persistIndex|saveGraphIndex)\([^\n]*\)\s*(?::\s*void\s*)?\{)/g,(line)=>{
