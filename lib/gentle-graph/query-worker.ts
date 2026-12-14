@@ -10,7 +10,6 @@ import {indexStamp,beginGraphWrites,flushGraphWrites} from "./store.ts";
 import {syncGraphIndex,cachedScope,SYNC_TTL_MS} from "./indexer.ts";
 import {guideFromScope,previewTrackedGuide} from "./query-guide.ts";
 import {inspectSteps} from "./query-inspect.ts";
-import {impactSteps} from "./query-impact.ts";
 import {runAsync} from "./query-shared.ts";
 import {guidePublication,formatInspect,formatImpact} from "./format.ts";
 import type {Query,WorkerReply} from "./query-session.ts";
@@ -103,6 +102,7 @@ async function handle(q:Query,observeCheckout:(checkout:CheckoutContext)=>void,p
     reply=envelope(formatInspect(result),result,trace);
   } else {
     const prefetch = scope.mode === "jit" && existsSync(path.join(q.root,"tsconfig.json"));
+    const {impactSteps}=await import("./query-impact.ts");
     const result=await runAsync(q.root,impactSteps(q.term,{scope:q.scope},q.root,scope,deadline,partial=>{
       const trace=mergeTrace(scope.trace,partial.trace);
       parentPort.postMessage({checkpoint:withCacheState({...envelope(formatImpact(partial),partial,trace),partial:true},false)});

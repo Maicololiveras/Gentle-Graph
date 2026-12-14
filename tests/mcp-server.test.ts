@@ -306,8 +306,11 @@ it("stops a cancelled call and sends no reply for it", { timeout: 60_000 }, asyn
     ["graph_register_pattern", { domain: "billing", entry: "src/math.ts", guidance: "Cancelled pattern." }]
   ] as const;
   for (const [name, args] of calls) {
-    server.send(JSON.stringify({ jsonrpc: "2.0", id: "cancel-" + name, method: "tools/call", params: { name, arguments: args } }));
-    server.send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "cancel-" + name, reason: "test" } }));
+    // Queue both frames together. Separate writes let the client get
+    // descheduled until after a synchronous registration has committed.
+    const request = { jsonrpc: "2.0", id: "cancel-" + name, method: "tools/call", params: { name, arguments: args } };
+    const cancel = { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: request.id, reason: "test" } };
+    server.send(JSON.stringify(request) + "\n" + JSON.stringify(cancel));
   }
   const after = await callTool(server, "graph_guide", { intent: "add numbers for an invoice total" });
   assert.equal(after.result.isError, undefined, after.result.content[0].text);
