@@ -1,0 +1,42 @@
+name: Bug report or improvement
+description: Report a problem or propose an improvement to Gentle Graph.
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Report type
+      options:
+        - Bug
+        - Improvement
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and impact
+      description: What happens today, and how does it affect your work?
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Reproduction or example
+      description: >-
+        Include minimal steps or a concrete use case.
+        Remove secrets, private paths and identifying details.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected result
+      description: How can someone verify that the problem is resolved?
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and measurements
+      description: >-
+        If relevant, include the revision, OS, Node version, host,
+        index state and observed timings.
