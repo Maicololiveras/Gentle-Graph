@@ -154,16 +154,16 @@ function classifyFiles(root:string,tracked:Inventory|null){
   let folder = "", skipFolder = false, contractFolder = false;
   let lastExtension = "", adapter: ReturnType<typeof languageForExtension>, isCSharp = false;
   for (const file of knownFiles) {
-    const slash = file.lastIndexOf("/");
-    if (slash + 1 !== folder.length || !file.startsWith(folder)) {
-      folder = file.slice(0, slash + 1);
+    // Check the trailing-slash prefix and rule out descendants before slicing.
+    if (file.indexOf(folder) !== 0 || file.indexOf("/", folder.length) !== -1) {
+      folder = file.slice(0, file.lastIndexOf("/") + 1);
       skipFolder = !eligible(folder) || isNugetFolder(root,folder,nuget);
       contractFolder = /(?:^|\/)contracts\//.test(folder.toLowerCase());
       if (!skipFolder) folders.add(folder);
     }
     if (skipFolder) continue;
     const dot = file.lastIndexOf(".");
-    const extension = dot > slash + 1 ? file.slice(dot) : "";
+    const extension = dot > folder.length ? file.slice(dot) : "";
     // Resolve the language once per extension run. Generated C# exclusions
     // depend on the whole filename and must still go through the registry.
     if (extension !== lastExtension) {
@@ -173,7 +173,7 @@ function classifyFiles(root:string,tracked:Inventory|null){
     }
     if ((!adapter || file.includes("svelte.config.")) && isAliasConfig(file))aliasConfigs.push(file);
     if (adapter) {
-      if (file.indexOf(".", slash + 1) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) continue;
+      if (file.indexOf(".", folder.length) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) continue;
       if (isCSharp && !isIndexableFile(file)) continue;
       files.push(file);
       // Unlike the TTL's folder set, architecture sees only accepted sources.
