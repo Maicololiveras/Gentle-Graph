@@ -46,7 +46,7 @@ function loadAdapter(id: string): LanguageAdapter {
     // Svelte reuses the TypeScript parser. Load TypeScript first, then hand it
     // over, so the two modules never require each other mid-load.
     if (id === "svelte") loadAdapter("typescript");
-    const module = require("./" + (id === "xaml" ? "csharp" : id) + ".ts");
+    const module = require("./" + (id === "xaml" ? "csharp" : id) + (import.meta.url.endsWith(".ts") ? ".ts" : ".js"));
     if (id === "typescript") lexicalTS = module.lexicalTS;
     adapter = module[id];
     loaded.set(id, adapter);

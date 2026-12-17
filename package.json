@@ -5,11 +5,11 @@
   "description": "Grafo de código y guía de reutilización para los agentes de Gentle Shell.",
   "keywords": ["pi-package", "gentle-shell", "code-graph", "mcp"],
   "bin": {
-    "gentle-graph": "./bin/gentle-graph.ts",
-    "gentle-graph-mcp": "./bin/gentle-graph-mcp.ts"
+    "gentle-graph": "./dist/bin/gentle-graph.js",
+    "gentle-graph-mcp": "./dist/bin/gentle-graph-mcp.js"
   },
   "files": [
-    "bin/",
+    "dist/",
     "extensions/",
     "lib/",
     "skills/",
@@ -20,6 +20,8 @@
     "skills": ["./skills"]
   },
   "scripts": {
+    "prepack": "node scripts/build-package.mjs",
+    "test:package": "node scripts/smoke-installed-package.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node scripts/run-tests.mjs"
   },
