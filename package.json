@@ -1,10 +1,20 @@
 {
   "name": "gentle-graph",
   "version": "1.2.0",
-  "private": true,
   "type": "module",
   "description": "Grafo de código y guía de reutilización para los agentes de Gentle Shell.",
-  "keywords": ["pi-package", "gentle-shell", "code-graph"],
+  "keywords": ["pi-package", "gentle-shell", "code-graph", "mcp"],
+  "bin": {
+    "gentle-graph": "./bin/gentle-graph.ts",
+    "gentle-graph-mcp": "./bin/gentle-graph-mcp.ts"
+  },
+  "files": [
+    "bin/",
+    "extensions/",
+    "lib/",
+    "skills/",
+    "README.md"
+  ],
   "pi": {
     "extensions": ["./extensions/gentle-graph.ts"],
     "skills": ["./skills"]
