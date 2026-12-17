@@ -119,7 +119,7 @@ export function detectInstalledTargets(
     ["claude", [path.join(homeDir, ".claude"), path.join(homeDir, ".claude.json")]],
     ["cursor", [path.join(homeDir, ".cursor")]],
     ["codex", [env.CODEX_HOME?.trim() || path.join(homeDir, ".codex")]],
-    ["gemini", [path.join(homeDir, ".gemini")]],
+    ["gemini", [path.join(homeDir, ".gemini", "settings.json"), path.join(homeDir, ".gemini", "GEMINI.md")]],
     ["opencode", [path.join(configHome(homeDir, env), "opencode")]],
     ["kiro", [path.join(homeDir, ".kiro")]],
     ["antigravity", [path.join(homeDir, ".gemini", "antigravity"), path.join(homeDir, ".gemini", "config")]],
@@ -131,10 +131,27 @@ export function detectInstalledTargets(
 }
 
 function writeAtomicText(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tempPath, content, "utf8");
-  fs.renameSync(tempPath, filePath);
+  let targetPath = filePath;
+  let mode: number | undefined;
+  try {
+    const lstat = fs.lstatSync(filePath);
+    if (lstat.isSymbolicLink()) {
+      targetPath = fs.realpathSync.native(filePath);
+    }
+    mode = fs.statSync(targetPath).mode & 0o777;
+  } catch {
+    // New file: default permissions apply.
+  }
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, content, { encoding: "utf8", mode: mode ?? 0o600 });
+    if (mode !== undefined) fs.chmodSync(tempPath, mode);
+    fs.renameSync(tempPath, targetPath);
+  } catch (error) {
+    try { fs.rmSync(tempPath, { force: true }); } catch { /* preserve original error */ }
+    throw error;
+  }
 }
 
 function readJsonObject(filePath: string): Record<string, unknown> {
@@ -204,14 +221,25 @@ function escapeTomlString(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"");
 }
 
+function normalizeTomlHeader(line: string): string | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("[")) return null;
+  const close = trimmed.indexOf("]");
+  if (close === -1) return null;
+  const trailing = trimmed.slice(close + 1).trim();
+  if (trailing && !trailing.startsWith("#")) return null;
+  const inner = trimmed.slice(1, close).trim().replaceAll('"', "").replaceAll("'", "");
+  return `[${inner}]`;
+}
+
 function stripTomlSection(content: string, header: string): string {
   const lines = content.replaceAll("\r\n", "\n").split("\n");
   const out: string[] = [];
   let skipping = false;
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      skipping = trimmed === header;
+    const normalized = normalizeTomlHeader(line);
+    if (normalized !== null) {
+      skipping = normalized === header;
     }
     if (!skipping) out.push(line);
   }
@@ -454,19 +482,22 @@ export function excludeGraphDirLocally(projectRoot: string): { excluded: boolean
     if (lines.length !== 3 || lines[0] !== "true") {
       return { excluded: false };
     }
-    if (canonicalPath(lines[1]) !== root) {
-      return { excluded: false, warning: `${root} is not the git worktree root; skipped .git/info/exclude.` };
+    const worktreeRoot = canonicalPath(lines[1]);
+    const actualGraphDir = canonicalPath(graphDir(root));
+    const relGraphDir = path.relative(worktreeRoot, actualGraphDir).replaceAll("\\", "/");
+    if (!relGraphDir || relGraphDir.startsWith("..") || path.isAbsolute(relGraphDir)) {
+      return { excluded: true };
     }
     const excludePath = path.isAbsolute(lines[2]) ? lines[2] : path.join(root, lines[2]);
     const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
     const entrySet = new Set(existing.split(/\r?\n/).map(line => line.trim()));
-    const variants = [GRAPH_DIR, `${GRAPH_DIR}/`, `/${GRAPH_DIR}`, `/${GRAPH_DIR}/`];
+    const variants = [relGraphDir, `${relGraphDir}/`, `/${relGraphDir}`, `/${relGraphDir}/`];
     if (variants.some(v => entrySet.has(v))) {
       return { excluded: true };
     }
     fs.mkdirSync(path.dirname(excludePath), { recursive: true });
     const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-    fs.appendFileSync(excludePath, `${prefix}${GRAPH_DIR}/\n`, "utf8");
+    fs.appendFileSync(excludePath, `${prefix}${relGraphDir}/\n`, "utf8");
     return { excluded: true };
   } catch {
     return { excluded: false };

@@ -71,7 +71,9 @@ function parseInstallArgs(args: string[]): {
       targetRaw = value;
       i++;
     } else if (arg.startsWith("--target=")) {
-      targetRaw = arg.slice("--target=".length);
+      const value = arg.slice("--target=".length).trim();
+      if (!value) throw new Error("Missing value for --target");
+      targetRaw = value;
     } else if (arg === "--location") {
       const value = args[i + 1];
       if (!value || value.startsWith("-")) throw new Error("Missing value for --location");
@@ -140,6 +142,10 @@ async function main(): Promise<void> {
 
   if (cmd === "status") {
     const { root, json } = extractRootArg(args.slice(1));
+    const { isUnsafeProjectRoot } = await import("../lib/gentle-graph/cli-install.ts");
+    if (isUnsafeProjectRoot(root)) {
+      throw new Error(`Refusing to inspect Gentle Graph in unsafe root directory: ${root}`);
+    }
     const { graphStatus } = await import("../lib/gentle-graph/index.ts");
     const status = graphStatus(root);
     if (json) {
