@@ -15,8 +15,8 @@ no paid model calls. Verify the candidate's exact SHA before comparing results.
 | [#86](https://github.com/Maicololiveras/Gentle-Graph/pull/86), [#80](https://github.com/Maicololiveras/Gentle-Graph/issues/80), [#72](https://github.com/Maicololiveras/Gentle-Graph/pull/72) | Already on main: TS/Rust caller isolation, lazy extension setup, bounded SQLite caches, MCP parity, worktree-specific index location and checkout provenance. The Memory Cards hint is advisory only, not a dependency. |
 | [#69](https://github.com/Maicololiveras/Gentle-Graph/issues/69) | Partial/empty explanation improved; rerun the original large public corpora on the release candidate. A healthy 30k synthetic fixture does not prove coverage across Django/VS Code/Kubernetes. |
 | [#81](https://github.com/Maicololiveras/Gentle-Graph/issues/81) | Tool visibility is an experiment, not a bug proven by missing calls. Compare codemode/direct with real verified work and a known-range control before changing defaults. |
-| [#82](https://github.com/Maicololiveras/Gentle-Graph/issues/82) | Per-call engine/boot/work telemetry is available; provider usage, cached tokens, cost and parent/child wall time remain separate and need an offline reconciliation fixture. Do not add overlapping spans or treat missing usage as zero. |
-| [#83](https://github.com/Maicololiveras/Gentle-Graph/issues/83) | Existing evidence-revision and task-evidence fixtures cover checkout separation and evidence identity. For a handoff, compare tool-reported HEAD with git rev-parse in both paths; rerun stale or partial results. A directory without Git cannot prove a commit. |
+| [#82](https://github.com/Maicololiveras/Gentle-Graph/issues/82) | Offline proof added in task-usage-audit.mjs: de-duplicate inherited assistant messages, report provider costs separately from actual billing, preserve unknown fields on missing child records, and merge overlapping spans rather than adding them. |
+| [#83](https://github.com/Maicololiveras/Gentle-Graph/issues/83) | Two-revision fixture now covers guide, inspect and impact cold/warm, stale delegated handoff, and a Git-less archive. For a handoff, compare tool-reported HEAD with git rev-parse in both paths; rerun stale or partial results. A directory without Git cannot prove a commit. |
 | [#84](https://github.com/Maicololiveras/Gentle-Graph/issues/84) | Compare Git install, local checkout, both and neither in isolated host homes. Remove only the duplicate registration, not the local checkout. Report tool-name conflicts and child startup as separate observations. |
 | [#58](https://github.com/Maicololiveras/Gentle-Graph/issues/58), [#59](https://github.com/Maicololiveras/Gentle-Graph/issues/59) | Separate dependency-ordered work: SQL Server lexical/batch and symbol coverage first, explicitly resolved C#/Java procedure-call evidence second. Do not infer SQL Server semantics just because a repository has .sql files. |
 
@@ -28,7 +28,7 @@ Use the pinned development tooling in [CONTRIBUTING.md](../CONTRIBUTING.md), the
 pnpm typecheck
 pnpm test
 npm run test:package
-node --test tests/bench-abc.test.mjs tests/retrieval-baseline.test.mjs
+node --test tests/bench-abc.test.mjs tests/retrieval-baseline.test.mjs tests/task-usage-audit.test.mjs
 node scripts/bench-monorepo.mjs
 node scripts/bench-jit.mjs 30000 --check
 node scripts/bench-queries.mjs PATH_TO_GENTLE_SHELL
@@ -43,3 +43,22 @@ project and neither publishes a package nor edits a real agent profile.
 Publication still requires the exact candidate's Windows/Linux CI, host smoke
 on the intended installed surface(s), and verified same-version paid A/B when
 authorized. Checking the core's speed is not evidence of token or cost savings.
+
+
+## Offline parent and child usage
+
+Use a selected captured parent session and explicit Unix millisecond start/end
+timestamps. The session directory must have the capture's original paths or
+the persisted child session references will be reported as missing.
+
+```sh
+node scripts/task-usage-audit.mjs PATH_TO_SESSIONS --root-session SESSION_ID --from-ms START_MS --to-ms END_MS
+```
+
+The report emits counts, measured arrays summarized as percentiles, and
+durations only. It does not emit transcripts, paths, identifiers or secrets.
+Totals describe observed provider fields, not billing. The parent observation
+window is the supplied interval rather than inferred task duration. Only
+linked tasks created in that window are in scope, and their execution times
+are reported as a union rather than added across parallel children. Missing
+provider fields and unobserved transcripts prevent a complete total.
