@@ -26,12 +26,11 @@ function readSmall(root: string, file: string) {
 
 function foldersForPaths(files: readonly string[]): ReadonlySet<string> {
   const folders = new Set<string>();
-  let previousFolder = "";
+  let prefix = "";
   for (const file of files) {
-    const end = file.lastIndexOf("/");
-    if (end < 0 || (end === previousFolder.length && file.startsWith(previousFolder))) continue;
-    previousFolder = file.slice(0, end);
-    folders.add(previousFolder);
+    if (file.indexOf(prefix) === 0 && file.indexOf("/", prefix.length) === -1) continue;
+    prefix = file.slice(0, file.lastIndexOf("/") + 1);
+    if (prefix) folders.add(prefix.slice(0, -1));
   }
   return folders;
 }

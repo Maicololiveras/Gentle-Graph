@@ -131,6 +131,10 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
     return ranked;
 }
 
+const previewRanks=new WeakMap<Record<string,FileNode>,{
+  intent:string; knownFiles:string[]; ranked:ReturnType<typeof rankGuidePaths>;
+}>();
+
 // Prepare lexical candidates while Git discovers edits. Only actual candidates
 // with matching content hashes are reused. Speculation never writes the index.
 export function previewTrackedGuide(root:string,intent:string,tracked:string[]){
@@ -139,6 +143,7 @@ export function previewTrackedGuide(root:string,intent:string,tracked:string[]){
   const ranked=rankGuidePaths(knownFiles,tokenizeIntent(intent),new Set(),new Set(),new Set(),testsOnly(intent));
   const index:GraphIndex={projectRoot:root,version:1,updatedAt:"",files:Object.create(null)};
   indexSpecificFiles(root,ranked.map(row=>row.file),{index,paths:new Set(knownFiles),preview:true,deferSave:new Set()});
+  previewRanks.set(index.files,{intent,knownFiles,ranked});
   return index.files;
 }
 export function guideFromScope(intent:string,options:{limit?:number;includeSnippets?:boolean;scope?:string},resolved:string,scope:QueryScope,profileCache?:ArchitectureCache, prepared?:Record<string,FileNode>){
@@ -195,7 +200,18 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const referenced=new Set(rules.patterns.flatMap(p=>[p.entry.split("#")[0],...p.files]));
     const hits=searchIndexedFiles(resolved,intent);
     sqlGuide=hits!==undefined;
-    const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits),testsOnly(intent),priorities,shadows);
+    function rankCandidates(){
+      const preview=prepared && previewRanks.get(prepared);
+      // Git's final inventory must agree in order too: equal scores keep the first 15.
+      // Reuse only the lexical ranking; indexSpecificFiles still checks content hashes.
+      if(preview && preview.intent===intent && !referenced.size && !scope.dirty.length &&
+        !hits?.length && !priorities.size && !shadows.length && preview.knownFiles.length===scope.knownFiles.length &&
+        preview.knownFiles.every((file,i)=>file===scope.knownFiles[i]))return preview.ranked;
+      // bench-retrieval instruments this declaration for reciprocal rank fusion.
+      const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits),testsOnly(intent),priorities,shadows);
+      return ranked;
+    }
+    const ranked=rankCandidates();
     const changed=new Set<string>();
     const batch={index:scope.index,paths:scope.paths,preview:true,deferSave:changed,prepared};
     const candidates=ranked.map(row=>row.file);
