@@ -41,6 +41,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/graph-ci
       - run: node scripts/bench-jit.mjs 30000 --check
+      - name: Explain Windows cold JIT outliers on the same runner
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        continue-on-error: true
+        run: |
+          git fetch --no-tags --depth=1 origin 9210d99bd7dd71fe90ede106c099b1253f29a9c1
+          node scripts/profile-jit-pair.mjs 9210d99bd7dd71fe90ede106c099b1253f29a9c1
   queries:
     strategy:
       fail-fast: false

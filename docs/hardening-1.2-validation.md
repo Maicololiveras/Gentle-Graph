@@ -62,3 +62,20 @@ window is the supplied interval rather than inferred task duration. Only
 linked tasks created in that window are in scope, and their execution times
 are reported as a union rather than added across parallel children. Missing
 provider fields and unobserved transcripts prevent a complete total.
+
+## Diagnose cold JIT variance
+
+The hosted Windows JIT job runs one diagnostic ABBA sequence after its existing
+30k gate. To reproduce it locally:
+
+```sh
+node scripts/profile-jit-pair.mjs 9210d99bd7dd71fe90ede106c099b1253f29a9c1
+```
+
+Both arms use one fixture and fresh processes, with identically available
+development dependencies. This is a diagnostic, not an additional pass or
+replacement for the existing test. Synchronous Git spans are explicitly
+separated; the remaining wall time includes app work, OS/CPU scheduling and
+non-Git I/O. Node CPU describes the parent process only and is not added to
+Git wall time. Two samples per arm surface attribution, not a p95 or a speedup
+guarantee.
