@@ -13,6 +13,8 @@ The script creates the Git fixture once, clears the graph index and starts a fre
 
 The p95 gates are below 150 ms for the cold guide, 15 ms for architecture detection and 2 ms per file for the small Python parser fixture. CI also runs `node scripts/bench-queries.mjs benchmark-host` on a checkout of Gentle Shell at `c9b59ea`. These timings measure engine behavior. Use agent comparisons to measure tokens, cost and implementation time.
 
+`bench-jit.mjs` and `bench-queries.mjs` ignore `GENTLE_GRAPH_DIR` and keep each index inside its fixture. The other benchmark and replay scripts do not support `GENTLE_GRAPH_DIR` yet, so unset it before running them.
+
 The query job already sets `GENTLE_GRAPH_PROFILE=1`. Read its JSON lines from the `benchmark` marker for each query and attempt: `scopePhase` separates worker creation, Git layout and index, inventory proof and plan, and snapshot metadata; `git` gives each subprocess and operation; `scope` is the host interval up to sending the snapshot to the worker. Phase durations can overlap, and the plan interval can include the inventory proof, so use the final query timing for the gate rather than summing phases.
 
 ## Gentle Shell A/B v2

@@ -51,7 +51,7 @@ These steps describe native integration with `Gentleman-Programming/gentle-shell
    ```
 
 2. The extension installs the shared overlay on load. To customize a single project, edit its `.pi/gentle-ai/tools.json`.
-3. Add the following entries to the project’s `.gitignore`. Teams can track `.gentle-graph/guide.json` to share reuse patterns.
+3. Add the following entries to the project’s `.gitignore`. Teams can track `.gentle-graph/guide.json` to share reuse patterns. Skip this step when `GENTLE_GRAPH_DIR` keeps the index outside the worktree.
 
    ```gitignore
    .gentle-graph/index.json
