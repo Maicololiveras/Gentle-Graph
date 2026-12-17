@@ -101,6 +101,7 @@ export function tokenizeIntent(text: string, options?: { secondary: true }): str
 }
 
 export const isFixturePath = (file:string) => /(?:^|[\s\/\\])fixtures[\/\\]|\.fixture\.json\b|\.snap\b/i.test(file);
+export const isLowSignalGeneratedPath = (file:string) => /(?:^|\/)migrations\//i.test(file) || /(?:^|\/)(?:applyconfigurations|__generated__|generated)\//i.test(file) || /\.d\.ts$/i.test(file);
 
 function findRelevantDocs(projectRoot: string, tokens: string[]): string[] {
   const candidates: string[] = [];
@@ -176,6 +177,9 @@ export function rankModules(index: GraphIndex, tokens: string[], limit: number, 
         .map((s) => `${s.name}: ${s.boundaryTag}`);
 
       if (reuseNotes.length > 0 && score > 0) score += 2;
+      if (score > 0 && isLowSignalGeneratedPath(fileNode.path) && !tokens.some(t => t === "migration" || t === "migrations" || t === "generated" || t === "types" || t === "dts")) {
+        score = Math.max(1, score - 2);
+      }
 
       return {
         file: fileNode.path,
@@ -279,7 +283,9 @@ export function recommendPath(
   }
   if (suggestedPath.length === 0) {
     suggestedPath.push(
-      "No se encontraron módulos cercanos por nombre; inspecciona la estructura raíz y registra el patrón con graph_register_pattern al finalizar."
+      Object.keys(index.files).length < 5
+        ? "Proyecto nuevo o con pocos archivos: consulta tu project-brief/decisiones en Memory Cards si existe, crea el primer módulo core y regístralo con graph_register_pattern."
+        : "No se encontraron módulos cercanos por nombre; inspecciona la estructura raíz y registra el patrón con graph_register_pattern al finalizar."
     );
   }
 

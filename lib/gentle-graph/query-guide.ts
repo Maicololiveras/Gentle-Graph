@@ -278,6 +278,15 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
       }
   }
   const lookup=getLookup(index);
+  if (!guide.matchingPatterns.length && guide.recommendedModules.length) {
+    for (const mod of guide.recommendedModules.slice(0, 2)) {
+      if (mod.reuseNotes.length) continue;
+      const importers = lookup.importers.get(mod.file);
+      if (importers && importers.size >= 2) {
+        mod.reuseNotes.push(`Core hub (imported by ${importers.size} modules) — reuse before creating a new helper`);
+      }
+    }
+  }
   const top = guide.recommendedModules.slice(0, 3);
   const missingTests = new Set(top.map(module => path.posix.parse(module.file).name));
   const testByStem = new Map<string, string>();

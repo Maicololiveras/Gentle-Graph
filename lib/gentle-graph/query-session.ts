@@ -246,7 +246,8 @@ export function sessionQueryDetails(input: Query, signal?:AbortSignal): Promise<
     };
     lane.idle=setTimeout(()=>release(query.root,lane),60000).unref();
     for(const [root,entry] of lanes){
-      if(lanes.size<=3)break;
+      const maxLanes=Math.max(1,Math.min(8,Number.parseInt(process.env.GENTLE_GRAPH_MAX_WORKERS??'3',10)||3));
+      if(lanes.size<=maxLanes)break;
       release(root,entry);
     }
   };

@@ -51,6 +51,7 @@ CREATE TABLE edges(from_file TEXT NOT NULL REFERENCES files(path) ON DELETE CASC
   kind TEXT NOT NULL CHECK(kind IN ('import','call','implements','binding')),line INTEGER,role TEXT,qualified TEXT,site_text TEXT);
 CREATE INDEX idx_edges_to ON edges(to_name,kind);
 CREATE INDEX idx_edges_file ON edges(from_file);
+CREATE INDEX idx_edges_kind ON edges(kind, from_file);
 CREATE TABLE symbol_values(symbol_id TEXT NOT NULL REFERENCES symbols(id) ON DELETE CASCADE,kind TEXT,value TEXT);
 CREATE INDEX idx_symbol_values ON symbol_values(symbol_id);
 CREATE TABLE file_values(file_path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,kind TEXT,value TEXT);
@@ -99,7 +100,7 @@ function open(root:string,canCreate=false){
     s.db.exec("PRAGMA busy_timeout=5000");
     supported(version(s));
     retry(()=>s.db.exec("PRAGMA journal_mode=WAL"));
-    s.db.exec("PRAGMA journal_size_limit=67108864; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
+    s.db.exec("PRAGMA journal_size_limit=67108864; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-4000; PRAGMA temp_store=MEMORY");
     if(version(s)<SCHEMA_VERSION)s.transaction(()=>{
       const current=version(s);supported(current);
       if(current===SCHEMA_VERSION)return;
@@ -118,14 +119,19 @@ function open(root:string,canCreate=false){
       }
       s.db.exec("PRAGMA user_version=2");
     });
-    if(sessions.size>=3)closeSql(sessions.keys().next().value);
+    if(sessions.size>=2)closeSql(sessions.keys().next().value);
     sessions.set(root,s);
     s.idle=setTimeout(()=>{if(sessions.get(root)===s)closeSql(root);},60000).unref();
     return s;
   }catch(error){s.db.close();throw error;}
 }
 export function closeSql(root?:string){
-  for(const [key,s] of sessions)if(!root||root===key){clearTimeout(s.idle);s.db.close();sessions.delete(key);}
+  for(const [key,s] of sessions)if(!root||root===key){
+    clearTimeout(s.idle);
+    try{s.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");}catch{/* Ignore busy/read-only checkpoint on close. */}
+    s.db.close();
+    sessions.delete(key);
+  }
 }
 export function sqlVersion(root:string){return Number(open(root).sql("PRAGMA data_version").get().data_version);}
 function readFile(s:Store,file:string):FileNode|undefined{
