@@ -6,6 +6,7 @@ import type { GraphTool } from "../lib/gentle-graph/telemetry.ts";
 
 interface Schema {
   type: string;
+  description?: string;
   minimum?: number;
   maximum?: number;
   items?: Schema;
@@ -39,33 +40,75 @@ interface Message {
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
 const VERSION: string = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const SESSION_ID = randomUUID();
-const projectRoot: Schema = { type: "string" };
+const projectRoot: Schema = { type: "string", description: "Optional absolute path to the target project or git worktree root." };
 
 const TOOLS: { name: GraphTool; description: string; inputSchema: Schema }[] = [
   {
     name: "graph_guide",
-    description: "PRIMARY EXPLORATION TOOL — call FIRST before grep/read when locating code, callers, or tests. Returns exact paths, L<start>-<end> ranges, callers, and tests in ~300 chars.",
-    inputSchema: { type: "object", required: ["intent"], properties: { intent: { type: "string" }, scope: { type: "string" }, includeSnippets: { type: "boolean" }, projectRoot, limit: { type: "integer", minimum: 1, maximum: 20 } } }
+    description: "PRIMARY EXPLORATION TOOL — call FIRST before grep/read when locating code, callers, or tests. Returns exact paths, L<start>-<end> ranges, callers, architecture, and tests in ~300 chars.",
+    inputSchema: {
+      type: "object",
+      required: ["intent"],
+      properties: {
+        intent: { type: "string", description: "What you want to locate, change, or implement (feature, symbol, HTTP route, or bug symptom)." },
+        scope: { type: "string", description: "Optional project-relative subdirectory to narrow indexing and ranking (e.g. 'packages/api')." },
+        includeSnippets: { type: "boolean", description: "Include compact symbol subgraph and code snippets (expands output budget to 3,000 chars)." },
+        projectRoot,
+        limit: { type: "integer", minimum: 1, maximum: 20, description: "Maximum candidate modules to rank (1-20, default 5)." }
+      }
+    }
   },
   {
     name: "graph_inspect",
-    description: "Inspect a symbol and its callers and callees.",
-    inputSchema: { type: "object", required: ["symbol"], properties: { symbol: { type: "string" }, depth: { type: "integer", minimum: 1, maximum: 3 }, projectRoot } }
+    description: "Inspect a specific symbol's signature, bounded source snippet, callers, callees, and implementations. Use after graph_guide when you need exact call-graph edges.",
+    inputSchema: {
+      type: "object",
+      required: ["symbol"],
+      properties: {
+        symbol: { type: "string", description: "Symbol name or disambiguated 'relative/path.ts#symbolName' identifier." },
+        depth: { type: "integer", minimum: 1, maximum: 3, description: "Call-graph traversal depth (1-3, default 1)." },
+        projectRoot
+      }
+    }
   },
   {
     name: "graph_impact",
-    description: "Find dependent files and related tests.",
-    inputSchema: { type: "object", required: ["target"], properties: { target: { type: "string" }, scope: { type: "string" }, projectRoot } }
+    description: "Blast-radius analysis before editing a symbol or file: lists direct/indirect callers, dependent files, affected patterns, and related tests.",
+    inputSchema: {
+      type: "object",
+      required: ["target"],
+      properties: {
+        target: { type: "string", description: "Symbol name, 'relative/path.ts#symbolName', or project-relative file path to analyze." },
+        scope: { type: "string", description: "Optional project-relative subdirectory to scope impact analysis." },
+        projectRoot
+      }
+    }
   },
   {
     name: "graph_register_pattern",
-    description: "Record a confirmed reuse pattern.",
-    inputSchema: { type: "object", required: ["domain", "entry", "guidance"], properties: { domain: { type: "string" }, entry: { type: "string" }, guidance: { type: "string" }, files: { type: "array", items: { type: "string" } }, projectRoot } }
+    description: "Record a confirmed reusable helper, boundary, or architectural pattern in .gentle-graph/guide.json so future turns reuse it instead of duplicating code.",
+    inputSchema: {
+      type: "object",
+      required: ["domain", "entry", "guidance"],
+      properties: {
+        domain: { type: "string", description: "Short domain or area name (e.g. 'auth', 'billing', 'api')." },
+        entry: { type: "string", description: "Canonical file or 'file#symbol' entry point to reuse (e.g. 'src/auth.ts#verifyToken')." },
+        guidance: { type: "string", description: "Concise rule explaining when and how agents must reuse this entry point." },
+        files: { type: "array", items: { type: "string" }, description: "Optional related project-relative file paths covered by this pattern." },
+        projectRoot
+      }
+    }
   },
   {
     name: "graph_guard_diff",
     description: "Check worktree edits for architectural findings and map changed symbols to callers, public contracts, and relevant test ranges without running tests. Optional paths select exact project-relative files using /.",
-    inputSchema: { type: "object", properties: { paths: { type: "array", items: { type: "string" } }, projectRoot } }
+    inputSchema: {
+      type: "object",
+      properties: {
+        paths: { type: "array", items: { type: "string" }, description: "Optional exact project-relative file paths (using '/') to check instead of the full diff." },
+        projectRoot
+      }
+    }
   }
 ];
 

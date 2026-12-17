@@ -14,6 +14,20 @@ import type {CodeSymbol,InspectResult,SymbolRef,QueryTrace} from "./types.ts";
  * @gentle-reuse Inspecciona firma, código acotado, callees y callers de un símbolo hasta depth saltos.
  */
 function contractKeys(s:CodeSymbol){return s.file.endsWith(".svelte") && /\.(prop|event)\./.test(s.name)?[s.name]:symbolNames(s.name);}
+const JS_BUILTIN_CALLS = new Set([
+  "parse","stringify","trim","trimStart","trimEnd","split","join","slice","splice","map","filter","reduce","forEach",
+  "push","pop","shift","unshift","includes","indexOf","lastIndexOf","startsWith","endsWith","replace","replaceAll",
+  "match","matchAll","test","exec","keys","values","entries","assign","from","isArray","resolve","reject","all",
+  "allSettled","race","then","catch","finally","log","warn","error","info","debug","now","toLowerCase","toUpperCase",
+  "toString","valueOf","has","get","set","delete","add","clear","sort","flat","flatMap","find","findIndex","some","every"
+]);
+function compatibleLanguage(from?:string, to?:string):boolean {
+  if (!from || !to) return true;
+  if (from === to) return true;
+  if ((from === "typescript" || from === "svelte") && (to === "typescript" || to === "svelte")) return true;
+  if ((from === "csharp" || from === "xaml") && (to === "csharp" || to === "xaml")) return true;
+  return false;
+}
 export function graphInspect(symbolQuery:string, options:{projectRoot?: string; depth?: number; maxMatches?: number}={}):InspectResult[] {
   const root=path.resolve(options.projectRoot??process.cwd());
   function inspect(scope:QueryScope){
@@ -146,14 +160,16 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
           let key: string | undefined;
           if (!qualified) key = callName;
           else if (qualified.length === 1) key = qualified[0];
-          const candidates = key ? byName.get(key) : undefined;
+          const nodeLang = index.files[node.file]?.language;
+          const candidates = key ? byName.get(key)?.filter(c => compatibleLanguage(nodeLang, index.files[c.file]?.language)) : undefined;
           const nearby = () => {
             const imports=new Set(index.files[node.file].imports.map(spec=>resolveImport(node.file,spec,scope.paths,resolved)));
-            return candidates?.filter(c=>imports.has(c.file) || c.kind==="method" && c.file===node.file);
+            return candidates?.filter(c=>imports.has(c.file) || c.file===node.file);
           };
           let possible = candidates;
           if (node.localCallees?.includes(callName)) possible = candidates?.filter(c=>c.file===node.file);
           else if (node.importCallees && !node.importCallees.includes(callName)) possible = nearby();
+          else if ((nodeLang === "typescript" || nodeLang === "svelte") && JS_BUILTIN_CALLS.has(callName) && !node.importCallees?.includes(callName)) possible = nearby();
           const resolvedTarget = possible?.length === 1 ? possible[0] : undefined;
           callees.push(
             resolvedTarget
