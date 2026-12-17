@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import {setImmediate as nextTurn} from "node:timers/promises";
