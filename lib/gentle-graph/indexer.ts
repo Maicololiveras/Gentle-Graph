@@ -3,13 +3,14 @@ import {invalidateLookup} from "./store.ts";
 import {existingBackend} from "./sqlite-backend.ts";
 import { isManifest } from "./arch-detector.ts";
 import { checkoutAtRoot,coldTrackedPaths,gitPathsSync,GitScopeError,gitDirtyFilesSync, gitInventory, gitWorkspaceInventory, inventoryCheckout } from "./git-scope.ts";
+import {isUtf8} from "node:buffer";
 import {workerData} from "node:worker_threads";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { languageForExtension, isTestFile, isIndexableFile, parseSourceFile, resolveImport } from "./languages/registry.ts";
 import { patchLookup, loadArchGuide, loadGraphIndex, updateArchGuide, saveGraphIndex } from "./store.ts";
-import type { ArchGuideStore, CheckoutContext, FileNode, GraphIndex, QueryTrace, SyncStats } from "./types.ts";
+import type { ArchGuideStore, CheckoutContext, FileNode, GraphIndex, IndexOmission, IndexOmissions, QueryTrace, SyncStats } from "./types.ts";
 import {gitPartialReason,mergeTrace} from "./checkout-context.ts";
 import {sourceSurfaceRevision} from "./source-surface.ts";
 
@@ -130,6 +131,15 @@ function eligible(file: string): boolean {
     !/\.(min|bundle)\.[cm]?[jt]sx?$/i.test(file);
 }
 
+export function countIndexOmissions(entries: Iterable<IndexOmission>): IndexOmissions | undefined {
+  const totals: IndexOmissions={};
+  for(const reason of entries)totals[reason]=(totals[reason]??0)+1;
+  return Object.keys(totals).length?totals:undefined;
+}
+
+// Count recognizably source-like files, not images, prose or data files.
+const uncoveredSource = /\.(?:sql|ps1|sh|bash|zsh|lua|scala|clj[sc]?|fsx?|vb|zig|exs?|groovy|pl|r)$/i;
+
 const isContract = (file: string) => /(?:^|\/)contracts\/.*\.(?:md|txt|ya?ml|json)$/i.test(file);
 
 type Inventory=NonNullable<ReturnType<typeof gitInventory>>;
@@ -146,6 +156,7 @@ function classifyFiles(root:string,tracked:Inventory|null){
   if (!tracked) walkSourceFiles(root, root, knownFiles);
   const files: string[] = [], manifests: string[] = [], contracts: string[] = [], tests: string[] = [];
   const aliasConfigs:string[]=[];
+  const omissions=new Map<string,IndexOmission>();
   const folders = new Set<string>([""]);
   const sourceFolders = new Set<string>();
   let lastSourceFolder = "";
@@ -154,16 +165,19 @@ function classifyFiles(root:string,tracked:Inventory|null){
   let folder = "", skipFolder = false, contractFolder = false;
   let lastExtension = "", adapter: ReturnType<typeof languageForExtension>, isCSharp = false;
   for (const file of knownFiles) {
-    const slash = file.lastIndexOf("/");
-    if (slash + 1 !== folder.length || !file.startsWith(folder)) {
-      folder = file.slice(0, slash + 1);
+    // Check the trailing-slash prefix and rule out descendants before slicing.
+    if (file.indexOf(folder) !== 0 || file.indexOf("/", folder.length) !== -1) {
+      folder = file.slice(0, file.lastIndexOf("/") + 1);
       skipFolder = !eligible(folder) || isNugetFolder(root,folder,nuget);
       contractFolder = /(?:^|\/)contracts\//.test(folder.toLowerCase());
       if (!skipFolder) folders.add(folder);
     }
-    if (skipFolder) continue;
+    if (skipFolder) {
+      if(isIndexableFile(file) || uncoveredSource.test(file))omissions.set(file,"generated");
+      continue;
+    }
     const dot = file.lastIndexOf(".");
-    const extension = dot > slash + 1 ? file.slice(dot) : "";
+    const extension = dot > folder.length ? file.slice(dot) : "";
     // Resolve the language once per extension run. Generated C# exclusions
     // depend on the whole filename and must still go through the registry.
     if (extension !== lastExtension) {
@@ -173,8 +187,8 @@ function classifyFiles(root:string,tracked:Inventory|null){
     }
     if ((!adapter || file.includes("svelte.config.")) && isAliasConfig(file))aliasConfigs.push(file);
     if (adapter) {
-      if (file.indexOf(".", slash + 1) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) continue;
-      if (isCSharp && !isIndexableFile(file)) continue;
+      if (file.indexOf(".", folder.length) !== dot && /\.(?:min|bundle)\.[cm]?[jt]sx?$/i.test(file)) { omissions.set(file,"minified"); continue; }
+      if (isCSharp && !isIndexableFile(file)) { omissions.set(file,"generated"); continue; }
       files.push(file);
       // Unlike the TTL's folder set, architecture sees only accepted sources.
       if (folder && folder !== lastSourceFolder) {
@@ -184,9 +198,10 @@ function classifyFiles(root:string,tracked:Inventory|null){
       if (file.includes(".svelte") ? isTestFile(file) : adapter.test?.test(file)) tests.push(file);
       if (file.endsWith("build.gradle.kts") || file.endsWith("Package.swift")) manifests.push(file);
     } else if (isManifest(file)) manifests.push(file);
+    else if (uncoveredSource.test(file)) omissions.set(file,"unsupported-extension");
     if (contractFolder && isContract(file)) contracts.push(file);
   }
-  return { aliasConfigs, knownFiles: files, tests, manifests, contracts, folders, sourceFolders, git: tracked !== null, untracked: tracked?.untracked };
+  return { aliasConfigs, omissions, knownFiles: files, tests, manifests, contracts, folders, sourceFolders, git: tracked !== null, untracked: tracked?.untracked };
 }
 
 type Scope = { trace:QueryTrace; git:boolean; tests: string[]; manifests: string[]; contracts: string[]; knownFiles: string[]; sourceFolders?: ReadonlySet<string>; paths: Set<string>; mode: "full" | "jit"; dirty: string[] };
@@ -219,7 +234,7 @@ function likelyMinified(content: string): boolean {
   return false;
 }
 
-export function indexSpecificFiles(projectRoot: string, files: Iterable<string>, options: { index?:GraphIndex; prepared?:Record<string,FileNode>; followImports?: number; paths?: Set<string>; preview?: boolean; fullParseFiles?: Set<string>; deferSave?: Set<string>; deadline?:number; onSourceSizeLimit?: () => void } = {}) {
+export function indexSpecificFiles(projectRoot: string, files: Iterable<string>, options: { index?:GraphIndex; prepared?:Record<string,FileNode>; followImports?: number; paths?: Set<string>; preview?: boolean; fullParseFiles?: Set<string>; deferSave?: Set<string>; deadline?:number; onSourceSizeLimit?: () => void; onOmission?: (file:string,reason:IndexOmission) => void } = {}) {
   const root = path.resolve(projectRoot);
   const index = options.index ?? loadGraphIndex(root);
   const paths = options.paths ?? new Set(listWorkspaceFiles(root).knownFiles);
@@ -227,25 +242,32 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
   const start = performance.now();
   const visited = new Set<string>();
   const changed = new Set<string>();
+  const omitted=new Map<string,IndexOmission>();
+  function skip(file:string,reason:IndexOmission){
+    omitted.set(file,reason); options.onOmission?.(file,reason);
+    return undefined;
+  }
   function visit(file: string) {
     const cached = index.files[file];
     if (!paths.has(file)) return;
     const abs = path.join(root, file);
     const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
     if (!stat?.isFile()) return;
-    if (stat.size > MAX_SOURCE_BYTES) { options.onSourceSizeLimit?.(); return; }
+    if (stat.size > MAX_SOURCE_BYTES) { options.onSourceSizeLimit?.(); return skip(file,"source-size-limit"); }
     const preview = options.preview && !options.fullParseFiles?.has(file);
     const surfaceRevision = sourceSurfaceRevision(file);
     const reusable = cached && cached.sha256.startsWith(surfaceRevision) && (!cached.preview || preview);
     if (reusable && cached.mtimeMs === stat.mtimeMs) return cached;
-    const content = fs.readFileSync(abs, "utf8");
+    const bytes=fs.readFileSync(abs);
+    if(bytes.includes(0) || !isUtf8(bytes))return skip(file,"encoding");
+    const content=bytes.toString("utf8");
     const hash = surfaceRevision + sha256(content);
     if (reusable && cached.sha256 === hash) {
       cached.mtimeMs = stat.mtimeMs;
       return cached;
     }
     // Generated single-line JS occasionally ships without a .min.js suffix.
-    if (/\.[cm]?jsx?$/i.test(file) && likelyMinified(content)) return;
+    if (/\.[cm]?jsx?$/i.test(file) && likelyMinified(content)) return skip(file,"minified");
     const parseStart = profileIndex ? performance.now() : 0;
     const prepared=preview ? options.prepared?.[file] : undefined;
     const parsed = prepared?.sha256===hash ? prepared : parseSourceFile(root, file, content, preview);
@@ -263,7 +285,9 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
       visited.add(file);
       stats.scanned++;
       let node;
-      try { node = visit(file); } catch { /* A file can disappear between list and read. */ }
+      try { node = visit(file); } catch (error) {
+        if(!["ENOENT","ENOTDIR"].includes((error as NodeJS.ErrnoException).code??""))skip(file,"unreadable");
+      }
       if (!node && Object.hasOwn(index.files, file)) {
         delete index.files[file];
         changed.add(file);
@@ -286,6 +310,7 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
     try { saveGraphIndex(root, index, changed); } catch { /* Keep read-only worktrees usable. */ }
     if (profileIndex) console.error(JSON.stringify({graphProfile:"save",start:saveStart,end:performance.now()}));
   }
+  stats.omissions=countIndexOmissions(omitted.values());
   stats.durationMs = performance.now() - start;
   return { index, stats };
 }
@@ -293,6 +318,12 @@ export function indexSpecificFiles(projectRoot: string, files: Iterable<string>,
 const aliasRevisions=new WeakMap<GraphIndex,string>();
 function indexProvenance(index:GraphIndex):"cold"|"warm" {
   return scopes.has(index) || index.updatedAt!=="1970-01-01T00:00:00.000Z" ? "warm" : "cold";
+}
+function traceOmissions(trace:QueryTrace, found:Iterable<IndexOmission>, stats:SyncStats) {
+  const combined=countIndexOmissions(found)??{};
+  for(const [reason,count] of Object.entries(stats.omissions??{}) as [IndexOmission,number][])
+    combined[reason]=(combined[reason]??0)+count;
+  if(Object.keys(combined).length){stats.omissions=combined;trace.omissions=combined;}
 }
 function discoverScope(projectRoot: string, options: boolean | { scope?:string; guidePreview?:boolean; fullSync?: boolean; inventory?: ReturnType<typeof gitInventory>; dirty?: string[]; refresh?: boolean; checkout?:CheckoutContext } = {}) {
   const root = path.resolve(projectRoot);
@@ -303,12 +334,12 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
   const refresh = typeof options === "object" && (options.refresh || options.inventory !== undefined || options.dirty !== undefined);
   if (!requested && !refresh && !force && previous && aliasRevisions.get(index)===refreshAliases(root) && performance.now() - previous.time < SYNC_TTL_MS &&
       (previous.scope.mode === "jit" ? currentJitScope(root, index, previous) : previous.scope.knownFiles.length <= 500)) {
-    return { index, ...previous.scope, trace:{...previous.scope.trace,index:"warm" as const}, stats: { scanned: 0, updated: 0, removed: 0, durationMs: 0, stalePatterns: previous.stalePatterns } };
+    return { index, ...previous.scope, trace:{...previous.scope.trace,index:"warm" as const}, stats: { scanned: 0, updated: 0, removed: 0, durationMs: 0, stalePatterns: previous.stalePatterns, omissions:previous.scope.trace.omissions } };
   }
   const discoveredAt = Date.now();
   const provided = typeof options === "object" ? options.inventory : undefined;
   const inventory = provided === undefined ? (force ? gitInventory(root) : gitWorkspaceInventory(root)) : provided;
-  const { aliasConfigs, knownFiles, tests, git, contracts, manifests, folders, sourceFolders, untracked } = listWorkspaceFiles(root, inventory);
+  const { aliasConfigs, knownFiles, tests, git, contracts, manifests, folders, sourceFolders, untracked, omissions } = listWorkspaceFiles(root, inventory);
   const trace:QueryTrace={
     checkout:(typeof options==="object" ? options.checkout : undefined) ?? inventoryCheckout(inventory) ?? (git ? checkoutAtRoot(root) : {kind:"no-git"}),
     index:requested ? "cold" : indexProvenance(index),
@@ -321,6 +352,7 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
     const inside=(file:string)=>prefix==="." || file===prefix || file.startsWith(prefix+"/");
     const local:GraphIndex={version:index.version,projectRoot:root,updatedAt:"",files:Object.create(null)};
     const {stats}=indexSpecificFiles(root,knownFiles.filter(inside),{index:local,paths:new Set(knownFiles),preview:typeof options==="object"&&options.guidePreview,followImports:1,deferSave:new Set()});
+    traceOmissions(trace,[...omissions].filter(([file])=>inside(file)).map(([,reason])=>reason),stats);
     const paths=new Set(Object.keys(local.files));
     return {trace,git,index:local,paths,knownFiles:[...paths],sourceFolders:undefined,tests:tests.filter(f=>paths.has(f)),contracts:contracts.filter(inside),
       manifests:manifests.filter(inside),dirty:[],mode:"full" as const,stats};
@@ -340,6 +372,7 @@ function discoverScope(projectRoot: string, options: boolean | { scope?:string; 
   }):knownFiles;
   const files = [...indexed,...sources];
   const { stats } = indexSpecificFiles(root, files, { index, paths: scope.paths, preview: scope.mode === "jit", fullParseFiles: patterns });
+  traceOmissions(trace,omissions.values(),stats);
   stats.stalePatterns = reconcilePatternsWithIndex(root, index, guide);
   scopes.set(index, { scope, discoveredAt, folders, time: performance.now(), stalePatterns: stats.stalePatterns });
   return { index, ...scope, stats };
@@ -354,7 +387,7 @@ export function cachedScope(root:string){
   const trace:QueryTrace={checkout:checkoutAtRoot(root),index:indexProvenance(index),partialReasons:["scope-unavailable"]};
   return {trace,git:false,index,knownFiles,sourceFolders:undefined,paths:new Set(knownFiles),dirty:[] as string[],tests:inventory.tests,
     contracts:inventory.contracts,manifests:inventory.manifests,mode:"full" as const,degraded:true,
-    stats:{scanned:0,updated:0,removed:0,durationMs:0,stalePatterns:0}};
+    stats:{scanned:0,updated:0,removed:0,durationMs:0,stalePatterns:0,omissions:undefined}};
 }
 export function syncGraphIndex(root:string,options?:Parameters<typeof discoverScope>[1]){
   try{return {...discoverScope(root,options),degraded:false};}

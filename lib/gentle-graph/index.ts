@@ -28,6 +28,7 @@ export function graphStatus(projectRoot = process.cwd()): GraphStatus {
     totalSymbols,
     registeredPatterns: guide.patterns.length,
     stalePatterns: stats.stalePatterns,
+    ...(stats.omissions?{omissions:stats.omissions}:{}),
     updatedAt: index.updatedAt
   };
 }

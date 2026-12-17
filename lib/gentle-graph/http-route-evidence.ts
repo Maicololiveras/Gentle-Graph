@@ -446,3 +446,38 @@ export function httpRouteSites(file: string, source: string): HttpRouteSite[] {
   if (/\.[cm]?[jt]s$/i.test(file) && /['"]express['"]/.test(source)) return expressSites(tokenize(source, false));
   return [];
 }
+
+/** A literal same-origin request at a supported call site. Not runtime dispatch. */
+export function localFetchSites(file: string, source: string): HttpRouteSite[] {
+  if (!/\.[cm]?[jt]sx?$/i.test(file) || source.length > 256 * 1024 || !source.includes("globalThis")) return [];
+  const tokens = tokenize(source, false);
+  const text = (i: number) => tokens[i]?.text;
+  const sites: HttpRouteSite[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (text(i) !== "globalThis") continue;
+    // Abort on any different use, including assignments or local bindings of
+    // globalThis. This intentionally favors missing a complex site to guessing.
+    if ([".", "?."].includes(text(i - 1)) || text(i + 1) !== "." || text(i + 2) !== "fetch" || text(i + 3) !== "(") return [];
+    const close = tokens[i + 3].close;
+    if (close === undefined) continue;
+    const args = separated(tokens, i + 4, close);
+    if (args.length < 1 || args.length > 2) continue;
+    const [a,b] = args[0];
+    const raw = tokens[a]?.value;
+    if (b !== a + 1 || !raw?.startsWith("/") || normalizePath(raw) !== raw) continue;
+    let method = "GET";
+    if (args.length === 2) {
+      const [start,end] = args[1];
+      const finish = tokens[start]?.close;
+      if (text(start) !== "{" || finish !== end - 1) continue;
+      const fields = separated(tokens, start + 1, finish);
+      if (fields.length !== 1) continue;
+      const [key,last] = fields[0];
+      const value = tokens[key + 2]?.value;
+      if (last !== key + 3 || (text(key) || tokens[key]?.value) !== "method" || text(key + 1) !== ":" || !value || !verbs.test(value)) continue;
+      method = value.toUpperCase();
+    }
+    sites.push({method, pathname:raw, line:tokens[i].line});
+  }
+  return sites;
+}

@@ -5,10 +5,10 @@ import {projectionArgs,projectionPattern} from "./git-projection.ts";
 import fs from "node:fs";
 import path from "node:path";
 import {gitPartialReason,mergeTrace} from "./checkout-context.ts";
-import type { GraphIndex, CodeSymbol, QueryTrace, QueryPartialReason } from "./types.ts";
+import type { GraphIndex, CodeSymbol, QueryTrace, QueryPartialReason, IndexOmission } from "./types.ts";
 import {queryLookup,symbolNames} from "./store.ts";
 import {GitScopeError,gitGrepFiles,gitGrepFilesSync,requireGitPaths,gitPathsSync,type GitSnapshot} from "./git-scope.ts";
-import {indexSpecificFiles,syncGraphIndex} from "./indexer.ts";
+import {countIndexOmissions,indexSpecificFiles,syncGraphIndex} from "./indexer.ts";
 export function componentMatches(index:GraphIndex,paths:Set<string>,caller:CodeSymbol,target:CodeSymbol){
   if(!caller.file.endsWith(".svelte") || !target.file.endsWith(".svelte") || caller.file===target.file)return true;
   const name=path.posix.basename(target.file);
@@ -46,12 +46,18 @@ export function failedGitScope(scope: QueryScope, error: GitScopeError): QuerySc
 }
 export function queryCoverage(scope: QueryScope) {
   const reasons = new Set(scope.trace?.partialReasons);
+  const omissions=new Map<string,IndexOmission>();
   if (scope.degraded && !reasons.size) reasons.add("scope-unavailable");
   return {
+    omit(file:string,reason:IndexOmission) { omissions.set(file,reason); },
     mark(reason: QueryPartialReason) { reasons.add(reason); },
     incomplete: (except?: QueryPartialReason) => reasons.size > Number(except !== undefined && reasons.has(except)),
     trace(): QueryTrace | undefined {
-      return scope.trace || reasons.size ? mergeTrace(scope.trace ?? {}, undefined, ...reasons) : undefined;
+      const observed=countIndexOmissions(omissions.values());
+      const combined={...scope.trace?.omissions};
+      for(const [reason,count] of Object.entries(observed??{}) as [IndexOmission,number][])
+        combined[reason]=Math.max(combined[reason]??0,count);
+      return scope.trace || reasons.size || observed ? mergeTrace({...scope.trace,...(Object.keys(combined).length?{omissions:combined}:{})}, undefined, ...reasons) : undefined;
     },
     rows(reply: QueryReply, expected = true): string[] | null {
       if (Array.isArray(reply)) return reply;
@@ -91,7 +97,7 @@ export function searchFrontier(root: string, scope: QueryScope, coverage=queryCo
     if (!hits && (reply || scope.git)) { scope.degraded=true;complete = true;return false; }
     const files = new Set(hits ?? scope.knownFiles);
     const {stats} = indexSpecificFiles(root, files, { index:scope.index, paths: scope.paths, followImports: hits?.some(f=>f.endsWith(".xaml"))?1:0,
-      deadline, onSourceSizeLimit:()=>coverage.mark("source-size-limit") });
+      deadline, onOmission:coverage.omit, onSourceSizeLimit:()=>coverage.mark("source-size-limit") });
     if (stats.scanned < files.size) coverage.mark("deadline");
     if (!hits) complete = true;
     return true;

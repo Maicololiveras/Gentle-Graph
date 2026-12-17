@@ -1,7 +1,9 @@
 import {protocolLiterals} from "./protocol-name.ts";
 import { literalSites, containingSymbol} from "./protocol-literal.ts";
 import {gitGrepFilesSync,gitTextSync,GitScopeError} from "./git-scope.ts";
-import {httpRouteSearchTerms,httpRouteSites,parseHttpIntent,scoreHttpRoutes,type HttpIntent} from "./http-route-evidence.ts";
+import {httpRouteSearchTerms,httpRouteSites,localFetchSites,parseHttpIntent,scoreHttpRoutes,type HttpIntent} from "./http-route-evidence.ts";
+import type {LaravelRouteSite} from "./laravel-route-evidence.ts";
+import {createRequire} from "node:module";
 import {guideCallCohesion} from "./guide-call-cohesion.ts";
 import {coChanged} from "./history.ts";
 import {existingBackend,sqliteBackend} from "./sqlite-backend.ts";
@@ -12,7 +14,7 @@ import { guideMatcher, rankModules, recommendPath, tokenizeIntent, isFixturePath
 import {runSync} from "./query-shared.ts";
 import { inspectSteps } from "./query-inspect.ts";
 import { getLookup,loadArchGuide,searchIndexedFiles,saveGraphIndex } from "./store.ts";
-import { guideTest,isTestFile,resolveImport } from "./languages/registry.ts";
+import { guideTest,isTestFile,parseSourceFile,resolveImport } from "./languages/registry.ts";
 import { indexSpecificFiles, listWorkspaceFiles, syncGraphIndex } from "./indexer.ts";
 import {guideTestRange,inferredDispatchSite,namedGuideConstant} from "./guide-test-range.ts";
 import {planGuideHeader} from "./format.ts";
@@ -43,16 +45,22 @@ function guideIdentifiers(intent:string){
 
 const routeExtensions=[".ts",".js",".mts",".cts",".mjs",".cjs",".cs"];
 const isRouteFile=(file:string)=>routeExtensions.includes(path.posix.extname(file).toLowerCase());
+const loadLaravelEvidence=createRequire(import.meta.url);
 type RouteGuideEvidence={score:number;site?:{line:number;literal:string}};
 function guideRouteSites(root:string,scope:QueryScope,query:HttpIntent,onlyTests:boolean,coverage:QueryCoverage){
   const files=new Set<string>();
-  const eligible=(file:string)=>scope.paths.has(file) && isRouteFile(file) && guideTest(file)===onlyTests;
+  const manifests=new Set(onlyTests?[]:scope.manifests.filter(f=>path.posix.basename(f)==="composer.json"));
+  const laravelRoute=(file:string)=>manifests.size>0 && /(?:^|\/)routes\/web\.php$/.test(file);
+  const localClient=(file:string)=>manifests.size>0 && /(?:^|\/)resources\/js\/.*\.[cm]?[jt]sx?$/i.test(file);
+  const eligible=(file:string)=>scope.paths.has(file) && !/(?:^|\/)(?:vendor|node_modules)\//i.test(file) &&
+    (isRouteFile(file) || laravelRoute(file) || localClient(file)) && guideTest(file)===onlyTests;
   const term=httpRouteSearchTerms(query).reduce((best,part)=>part.length>=best.length?part:best,"");
   if(scope.git && term){
     try{
       const rows=coverage.rows(gitTextSync(root,["grep","--untracked","-I","-z","-l","-F","-f","-","--",
-        ...routeExtensions.map(ext=>`:(glob,icase)**/*${ext}`),":(exclude,glob)**/.gentle-graph/**",
-        ":(exclude,glob)**/node_modules/**"],`${term}\n`,400,64*1024)?.split("\0")??null);
+        ...routeExtensions.map(ext=>`:(glob,icase)**/*${ext}`),
+        ...(manifests.size?[":(glob)**/routes/web.php",":(glob)**/resources/js/**/*.tsx",":(glob)**/resources/js/**/*.jsx",":(exclude,glob)**/vendor/**"]:[]),
+        ":(exclude,glob)**/.gentle-graph/**",":(exclude,glob)**/node_modules/**"],`${term}\n`,400,64*1024)?.split("\0")??null);
       for(const file of rows??[]){
         if(eligible(file))files.add(file);
         if(files.size===48)break;
@@ -64,17 +72,75 @@ function guideRouteSites(root:string,scope:QueryScope,query:HttpIntent,onlyTests
     if(files.size===24)break;
   }
   const results=new Map<string,RouteGuideEvidence>();
+  const routes: {composer:string; hit:LaravelRouteSite; score:number}[]=[];
+  const clients: {file:string; composer:string; method:string; pathname:string; line:number; score:number}[]=[];
+  const nearestComposer=(file:string)=>{
+    for(let dir=path.posix.dirname(file);;dir=path.posix.dirname(dir)){
+      const manifest=path.posix.join(dir,"composer.json");
+      if(manifests.has(manifest))return manifest;
+      if(dir===".")return;
+    }
+  };
+  const safeRead=(file:string)=>{
+    const location=path.join(root,file);
+    const stat=fs.lstatSync(location,{throwIfNoEntry:false});
+    if(!stat?.isFile() || stat.size>256*1024)return;
+    const rel=path.relative(fs.realpathSync(root),fs.realpathSync(location));
+    if(rel.replaceAll(path.sep,"/")!==file)return;
+    return fs.readFileSync(location,"utf8");
+  };
+  const composers=new Map<string,string|undefined>();
   for(const file of files)try{
+    if(laravelRoute(file)){
+      const composer=nearestComposer(file);
+      const source=safeRead(file);
+      if(!composer || !source)continue;
+      if(!composers.has(composer))composers.set(composer,safeRead(composer));
+      const data=composers.get(composer);
+      if(!data)continue;
+      const scopePrefix=composer.slice(0,-"composer.json".length);
+      const {parseLaravelRoutes}=loadLaravelEvidence("./laravel-route-evidence.ts") as typeof import("./laravel-route-evidence.ts");
+      for(const hit of parseLaravelRoutes(file,source,composer,data,target=>{
+        if(!scope.paths.has(target) || !target.startsWith(scopePrefix) || nearestComposer(target)!==composer)return;
+        const contents=safeRead(target);
+        if(contents!==undefined)return parseSourceFile(root,target,contents);
+      })){
+        const score=scoreHttpRoutes(query,[hit]);
+        if(score>0)routes.push({composer,hit,score});
+      }
+      continue;
+    }
     const location=path.join(root,file);
     const stat=fs.lstatSync(location);
     if(!stat.isFile() || stat.size>256*1024)continue;
-    const sites=httpRouteSites(file,fs.readFileSync(location,"utf8"));
+    const source=localClient(file)?safeRead(file):fs.readFileSync(location,"utf8");
+    if(source===undefined)continue;
+    if(localClient(file)){
+      const composer=nearestComposer(file);
+      const prefix=composer?.slice(0,-"composer.json".length);
+      if(composer && file.startsWith(prefix+"resources/js/"))for(const item of localFetchSites(file,source)){
+        const score=scoreHttpRoutes(query,[item]);
+        if(score>0 && item.method)clients.push({file,composer,method:item.method,pathname:item.pathname,line:item.line,score});
+      }
+    }
+    const sites=httpRouteSites(file,source);
     const score=scoreHttpRoutes(query,sites);
     if(!score)continue;
     if(score<0){results.set(file,{score});continue;}
     const site=sites.find(site=>scoreHttpRoutes(query,[site])===score)!;
     results.set(file,{score,site:{line:site.line,literal:site.method?`${site.method} ${site.pathname}`:site.pathname}});
   }catch(error){if(!(error instanceof Error) || !("code" in error))throw error;}
+  for(const {composer,hit,score} of routes){
+    // Same-package, single literal declaration. Do not infer a relationship
+    // for identical routes in different Laravel applications.
+    const label=`${hit.method} ${hit.pathname}`;
+    if(routes.filter(r=>r.composer===composer && r.hit.method===hit.method && r.hit.pathname===hit.pathname).length!==1)continue;
+    results.set(hit.file,{score:score+2,site:{line:hit.line,literal:`${label} [Laravel route]`}});
+    if(!results.has(hit.controllerFile))results.set(hit.controllerFile,{score:score+1,
+      site:{line:hit.controllerLine,literal:`${label} [Laravel controller]`}});
+    for(const client of clients)if(client.composer===composer && client.method===hit.method && client.pathname===hit.pathname && !results.has(client.file))
+      results.set(client.file,{score:client.score,site:{line:client.line,literal:`${label} [HTTP client]`}});
+  }
   return results;
 }
 
@@ -131,6 +197,10 @@ function rankGuidePaths(files:string[], words:string[], referenced:Set<string>, 
     return ranked;
 }
 
+const previewRanks=new WeakMap<Record<string,FileNode>,{
+  intent:string; knownFiles:string[]; ranked:ReturnType<typeof rankGuidePaths>;
+}>();
+
 // Prepare lexical candidates while Git discovers edits. Only actual candidates
 // with matching content hashes are reused. Speculation never writes the index.
 export function previewTrackedGuide(root:string,intent:string,tracked:string[]){
@@ -139,6 +209,7 @@ export function previewTrackedGuide(root:string,intent:string,tracked:string[]){
   const ranked=rankGuidePaths(knownFiles,tokenizeIntent(intent),new Set(),new Set(),new Set(),testsOnly(intent));
   const index:GraphIndex={projectRoot:root,version:1,updatedAt:"",files:Object.create(null)};
   indexSpecificFiles(root,ranked.map(row=>row.file),{index,paths:new Set(knownFiles),preview:true,deferSave:new Set()});
+  previewRanks.set(index.files,{intent,knownFiles,ranked});
   return index.files;
 }
 export function guideFromScope(intent:string,options:{limit?:number;includeSnippets?:boolean;scope?:string},resolved:string,scope:QueryScope,profileCache?:ArchitectureCache, prepared?:Record<string,FileNode>){
@@ -195,7 +266,18 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     const referenced=new Set(rules.patterns.flatMap(p=>[p.entry.split("#")[0],...p.files]));
     const hits=searchIndexedFiles(resolved,intent);
     sqlGuide=hits!==undefined;
-    const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits),testsOnly(intent),priorities,shadows);
+    function rankCandidates(){
+      const preview=prepared && previewRanks.get(prepared);
+      // Git's final inventory must agree in order too: equal scores keep the first 15.
+      // Reuse only the lexical ranking; indexSpecificFiles still checks content hashes.
+      if(preview && preview.intent===intent && !referenced.size && !scope.dirty.length &&
+        !hits?.length && !priorities.size && !shadows.length && preview.knownFiles.length===scope.knownFiles.length &&
+        preview.knownFiles.every((file,i)=>file===scope.knownFiles[i]))return preview.ranked;
+      // bench-retrieval instruments this declaration for reciprocal rank fusion.
+      const ranked=rankGuidePaths(scope.knownFiles,words,referenced,new Set(scope.dirty),new Set(hits),testsOnly(intent),priorities,shadows);
+      return ranked;
+    }
+    const ranked=rankCandidates();
     const changed=new Set<string>();
     const batch={index:scope.index,paths:scope.paths,preview:true,deferSave:changed,prepared};
     const candidates=ranked.map(row=>row.file);

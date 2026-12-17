@@ -5,6 +5,31 @@ import os from "node:os";
 import path from "node:path";
 import {it} from "node:test";
 import {graphGuide} from "../lib/gentle-graph/index.ts";
+import {listWorkspaceFiles} from "../lib/gentle-graph/indexer.ts";
+import {detectArchitecture, type ArchitectureCache} from "../lib/gentle-graph/arch-detector.ts";
+
+it("keeps folder and source classification across nested, root and unordered path runs",()=>{
+  const files=[".ts","root.ts","app/.ts","app/.hidden.ts","app/a.spec.ts","app/features/pay/a.ts",
+    "app/features/pay/domain/b.ts","app/features/payments/c.ts","app/dist/x.ts","app/dist/sub/y.ts",
+    "app/modules/gen/x.g.cs","app/modules/gen/x.min.js","contracts/api.yaml","tsconfig.json",
+    "main.go","app/InvoiceTests.cs","app/package.json"];
+  const inventory=listWorkspaceFiles(".",{files,untracked:[]});
+  assert.deepEqual(inventory.knownFiles,["root.ts","app/.hidden.ts","app/a.spec.ts","app/features/pay/a.ts",
+    "app/features/pay/domain/b.ts","app/features/payments/c.ts","main.go","app/InvoiceTests.cs"]);
+  assert.deepEqual(inventory.tests,["app/a.spec.ts","app/InvoiceTests.cs"]);
+  assert.deepEqual(inventory.contracts,["contracts/api.yaml"]);
+  assert.deepEqual(inventory.aliasConfigs,["tsconfig.json"]);
+  assert.deepEqual(inventory.manifests,["app/package.json"]);
+  assert.deepEqual([...inventory.folders],["","app/","app/features/pay/","app/features/pay/domain/",
+    "app/features/payments/","app/modules/gen/","contracts/"]);
+  assert.deepEqual([...inventory.sourceFolders],["app","app/features/pay","app/features/pay/domain","app/features/payments"]);
+  const derived:ArchitectureCache={}, reused:ArchitectureCache={};
+  detectArchitecture(".",inventory.knownFiles,[],[],derived);
+  detectArchitecture(".",inventory.knownFiles,[],[],reused,inventory.sourceFolders);
+  assert.deepEqual(derived,reused);
+  assert.deepEqual(derived.profile?.slices,["app/features/pay","app/features/payments"]);
+  assert.deepEqual(derived.profile?.layers,["Domain"]);
+});
 
 it("uses classified source folders for guide architecture without walking the paths again",t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gg-guide-folders-"));

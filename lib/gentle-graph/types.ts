@@ -75,7 +75,11 @@ export interface ArchGuideStore {
   patterns: PatternEntry[];
 }
 
+export type IndexOmission = "generated" | "minified" | "source-size-limit" | "unsupported-extension" | "encoding" | "unreadable";
+export type IndexOmissions = Partial<Record<IndexOmission, number>>;
+
 export interface SyncStats {
+  omissions?: IndexOmissions;
   scanned: number;
   updated: number;
   removed: number;
@@ -104,6 +108,8 @@ export interface QueryTrace {
   index?: "cold" | "warm";
   cacheHit?: boolean;
   partialReasons?: QueryPartialReason[];
+  /** Observed exclusions, not an estimate of unvisited files. */
+  omissions?: IndexOmissions;
 }
 
 export type CallLink = {caller:string; file:string; callee:string} & (
@@ -179,6 +185,7 @@ export interface GuideRecommendation {
 }
 
 export interface GraphStatus {
+  omissions?: IndexOmissions;
   projectRoot: string;
   indexedFiles: number;
   totalSymbols: number;

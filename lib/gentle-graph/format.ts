@@ -198,14 +198,23 @@ function relationshipRows(relationships?:QueryRelationships):DisplayRow[] {
   return [...paths,...relationships.context.map(link=>row(`Context (${link.kind}): ${link.file}${link.line===undefined?"":`:${link.line}`}${link.name?` ${link.name}`:""}`))];
 }
 
+function omissionLine(trace:QueryTrace):string {
+  const categories={"source-size-limit":"over 256 KiB",encoding:"non-UTF-8 or binary",minified:"minified or bundled",generated:"generated or excluded directory","unsupported-extension":"no adapter",unreadable:"unreadable"};
+  const entries=Object.entries(categories).flatMap(([reason,label])=>{
+    const count=trace.omissions?.[reason as keyof typeof categories];
+    return count?[count+" "+label]:[];
+  });
+  return entries.length?"Observed files not indexed: "+entries.join(", "):"";
+}
+
 export function formatDetailedInspect(matches:InspectResult[], trace:QueryTrace=matches[0]?.trace ?? {}):string {
   const first=matches[0];
   const prefix=[formatQueryTrace(trace)];
   if(!first){
-    const message=trace.partialReasons?.length
+    const message=trace.partialReasons?.length || omissionLine(trace)
       ? "Search incomplete. No matches in the inspected subset."
       : "No matching symbols.";
-    return publish([...prefix,message],[],3000,trace);
+    return publish([...prefix,message],[],3000,trace,0,0,omissionLine(trace));
   }
   if(first.alternatives)return publish([...prefix,"Ambiguous symbol. Inspect one file#symbol:"],first.alternatives.map(x=>row(x)),3000,trace);
   const rows=matches.flatMap(m=>m.literalReference
@@ -215,7 +224,7 @@ export function formatDetailedInspect(matches:InspectResult[], trace:QueryTrace=
         ...m.callees.map(x=>row(`Callee (target): ${refs([x])[0]}`)),
         ...(m.evidence ?? []).filter(s=>s.role!=="Binding").map(s=>row(`Evidence (${s.role}): ${s.file}:${s.line} → ${[...(s.via ?? []),s.text ?? s.qualified ?? s.target].join(" → ")}`)),
         ...m.snippet.split("\n").filter((line,i)=>i!==0 || line.replace(/^\d+:\s*/, "").trim()!==m.symbol.signature).map(x=>row(x,false))]);
-  return publish(prefix,rows,3000,trace);
+  return publish(prefix,rows,3000,trace,0,0,matches.some(m=>m.callers.length)?"":omissionLine(trace));
 }
 
 export function formatDetailedImpact(i:ImpactResult, trace:QueryTrace=i.trace ?? {}):string {
@@ -226,7 +235,8 @@ export function formatDetailedImpact(i:ImpactResult, trace:QueryTrace=i.trace ??
     ...(i.namedTests ?? []).map(x=>row(`Test candidate (name only): ${x}`)),
     ...i.affectedFiles.map(x=>row(`File: ${x}`)),
     ...(i.coChanged?[row(`CO-CHANGED: ${i.coChanged}`)]:[]),
-    ...i.affectedPatterns.map(x=>row(`Pattern: ${x.entry}`))],2000,trace);
+    ...i.affectedPatterns.map(x=>row(`Pattern: ${x.entry}`))],2000,trace,0,0,
+    i.directCallers.length || i.transitiveCallers.length || i.relatedTests.length || i.affectedFiles.length ? "" : omissionLine(trace));
 }
 
 export function formatInspect(matches: InspectResult[]): string {
