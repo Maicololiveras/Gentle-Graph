@@ -147,7 +147,7 @@ export function indexStamp(root:string){
 }
 export function loadGraphIndex(projectRoot:string):GraphIndex{
   const root=path.resolve(projectRoot);
-  if(!memoryIndexCache.has(root) && memoryIndexCache.size>=3){
+  if(!memoryIndexCache.has(root) && memoryIndexCache.size>=2){
     const oldest=memoryIndexCache.keys().next().value;
     clearMemoryCache(oldest);
   }

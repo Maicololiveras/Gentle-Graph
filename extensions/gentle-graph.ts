@@ -1,12 +1,10 @@
-import {activeShellConfigHome, installSubagentOverlay} from "../lib/subagent-overlay.mjs";
-import {sessionQueryDetails,closeQuerySessions,type QueryReply} from "../lib/gentle-graph/query-session.ts";
-import {queryEvent,telemetryWriter,type GraphTool} from "../lib/gentle-graph/telemetry.ts";
+import type {QueryReply} from "../lib/gentle-graph/query-session.ts";
+import type {GraphTool} from "../lib/gentle-graph/telemetry.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import path from "node:path";
 import { Type } from "typebox";
 import { appendSystemPromptOnce } from "../lib/append-system-prompt.ts";
-import {clearGitSession} from "../lib/gentle-graph/git-scope.ts";
-
+import { activeShellConfigHome, installSubagentOverlay } from "../lib/subagent-overlay.mjs";
 import { formatDetailedImpact, formatDetailedInspect, formatPackedGuide, formatPattern, formatQueryTrace, guideRead } from "../lib/gentle-graph/format.ts";
 
 const GRAPH_PROMPT_HINT = "Known range: read directly. Otherwise locate with graph_guide(intent), read offset/limit, reuse existing code.";
@@ -38,12 +36,12 @@ export function graphHint(selected: readonly string[] = []) {
   const hints:string[] = [];
   if(selected.includes("graph_guide")) hints.push(selected.includes("read") ? GRAPH_PROMPT_HINT : "Use graph_guide to locate relevant code.");
   if(selected.includes("codemode")){
-    for(const name of ["graph_inspect","graph_impact"])
+    for(const name of ["graph_inspect","graph_impact","graph_register_pattern"])
       if(selected.includes(name)) hints.push("Use tools."+name+" via codemode.");
-  }
-  if(!selected.includes("codemode") && !selected.includes("graph_guide")){
+  } else {
     if(selected.includes("graph_inspect"))hints.push("Inspect symbols with graph_inspect.");
     if(selected.includes("graph_impact"))hints.push("Trace dependencies with graph_impact.");
+    if(selected.includes("graph_register_pattern"))hints.push("Record reusable helpers with graph_register_pattern.");
   }
   return hints.join(" ");
 }
@@ -53,31 +51,31 @@ function resolveRoot(explicitRoot?: string, ctxCwd?: string): string {
 }
 
 const GuideParams = Type.Object({
-	intent: Type.String(),
-  scope: Type.Optional(Type.String()),
-	includeSnippets: Type.Optional(Type.Boolean()),
-	projectRoot: Type.Optional(Type.String()),
-	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
+	intent: Type.String({ description: "What you want to locate, change, or implement (feature, symbol, HTTP route, or bug symptom)." }),
+  scope: Type.Optional(Type.String({ description: "Optional project-relative subdirectory to narrow indexing and ranking (e.g. 'packages/api')." })),
+	includeSnippets: Type.Optional(Type.Boolean({ description: "Include compact symbol subgraph and code snippets (expands output budget to 3,000 chars)." })),
+	projectRoot: Type.Optional(Type.String({ description: "Optional absolute path to the target project or git worktree root." })),
+	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Maximum candidate modules to rank (1-20, default 5)." })),
 });
 
 const InspectParams = Type.Object({
-	symbol: Type.String(),
-	depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 3 })),
-	projectRoot: Type.Optional(Type.String()),
+	symbol: Type.String({ description: "Symbol name or disambiguated 'relative/path.ts#symbolName' identifier." }),
+	depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 3, description: "Call-graph traversal depth (1-3, default 1)." })),
+	projectRoot: Type.Optional(Type.String({ description: "Optional absolute path to the target project or git worktree root." })),
 });
 
 const ImpactParams = Type.Object({
-	target: Type.String(),
-  scope: Type.Optional(Type.String()),
-	projectRoot: Type.Optional(Type.String()),
+	target: Type.String({ description: "Symbol name, 'relative/path.ts#symbolName', or project-relative file path to analyze." }),
+  scope: Type.Optional(Type.String({ description: "Optional project-relative subdirectory to scope impact analysis." })),
+	projectRoot: Type.Optional(Type.String({ description: "Optional absolute path to the target project or git worktree root." })),
 });
 
 const RegisterPatternParams = Type.Object({
-	domain: Type.String(),
-	entry: Type.String(),
-	guidance: Type.String(),
-	files: Type.Optional(Type.Array(Type.String())),
-	projectRoot: Type.Optional(Type.String()),
+	domain: Type.String({ description: "Short domain or area name (e.g. 'auth', 'billing', 'api')." }),
+	entry: Type.String({ description: "Canonical file or 'file#symbol' entry point to reuse (e.g. 'src/auth.ts#verifyToken')." }),
+	guidance: Type.String({ description: "Concise rule explaining when and how agents must reuse this entry point." }),
+	files: Type.Optional(Type.Array(Type.String(), { description: "Optional related project-relative file paths covered by this pattern." })),
+	projectRoot: Type.Optional(Type.String({ description: "Optional absolute path to the target project or git worktree root." })),
 });
 
 export function graphLoadout(name:string){
@@ -89,15 +87,19 @@ export function graphLoadout(name:string){
 
 export default function gentleGraphExtension(pi: ExtensionAPI) {
   pi.on("session_start", () => {
+    if (process.env.GENTLE_PI_AGENTS_CHILD === "1") return;
     try {
       const configHome = activeShellConfigHome(pi.getAllTools());
       if (configHome) installSubagentOverlay({configHome, automatic:true});
     } catch (error) {
-      console.warn("Gentle Graph could not configure subagent tools:", error.message);
+      console.warn("Gentle Graph could not configure subagent tools:", error instanceof Error ? error.message : String(error));
     }
   });
   let storeLoaded = false;
-  const writer = telemetryWriter();
+  let sessionModule: Promise<typeof import("../lib/gentle-graph/query-session.ts")> | undefined;
+  let telemetryModule: Promise<{queryEvent: typeof import("../lib/gentle-graph/telemetry.ts").queryEvent; writer: ReturnType<typeof import("../lib/gentle-graph/telemetry.ts").telemetryWriter>}> | undefined;
+  const loadSession = () => (sessionModule ??= import("../lib/gentle-graph/query-session.ts"));
+  const loadTelemetry = () => (telemetryModule ??= import("../lib/gentle-graph/telemetry.ts").then(m => ({queryEvent: m.queryEvent, writer: m.telemetryWriter()})));
   const routes = new Map<string, {name:string; via:boolean | null}>();
   pi.on("tool_execution_start", event => {
     const parent = event.parentToolCallId ? routes.get(event.parentToolCallId) : undefined;
@@ -116,6 +118,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
   async function timedQuery(id:string, tool:GraphTool, root:string, sessionId:string | undefined, query:() => Promise<QueryReply>) {
     const start = performance.now();
     const via = routes.get(id)?.via ?? null;
+    const {queryEvent, writer} = await loadTelemetry();
     try {
       const reply = await query();
       const text=displayText(tool,reply);
@@ -132,7 +135,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "graph_guide",
 		label: "Gentle Graph guide",
-		description: "PRIMARY EXPLORATION TOOL — call FIRST before grep/read when locating code, callers, or tests. Returns exact paths, L<start>-<end> ranges, callers, and tests in ~300 chars.",
+		description: "PRIMARY EXPLORATION TOOL — call FIRST before grep/read when locating code, callers, or tests. Returns exact paths, L<start>-<end> ranges, callers, architecture, and tests in ~300 chars.",
 		parameters: GuideParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const { intent, scope, projectRoot, limit, includeSnippets } = params as {
@@ -143,6 +146,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 			};
 			const root = resolveRoot(projectRoot,ctx?.cwd);
 			return timedQuery(_toolCallId, "graph_guide", root, ctx?.sessionManager?.getSessionId?.(), async () => {
+      const {sessionQueryDetails}=await loadSession();
       const reply=await sessionQueryDetails({kind:"guide",term:intent,root,scope, limit, includeSnippets},_signal);
       const budget=includeSnippets ? 3000 : 1199;
       if(!reply.trace)return reply;
@@ -160,7 +164,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 		name: "graph_inspect",
         ...graphLoadout("graph_inspect"),
 		label: "Gentle Graph inspect",
-		description: "Inspect a symbol and its callers and callees.",
+		description: "Inspect a specific symbol's signature, bounded source snippet, callers, callees, and implementations. Use after graph_guide when you need exact call-graph edges.",
 		parameters: InspectParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const { symbol, depth, projectRoot } = params as {
@@ -169,7 +173,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 				projectRoot?: string;
 			};
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			return timedQuery(_toolCallId, "graph_inspect", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"inspect",term:symbol,root, depth},_signal));
+			return timedQuery(_toolCallId, "graph_inspect", root, ctx?.sessionManager?.getSessionId?.(), async () => (await loadSession()).sessionQueryDetails({kind:"inspect",term:symbol,root, depth},_signal));
 		},
 	});
 
@@ -177,12 +181,12 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 		name: "graph_impact",
         ...graphLoadout("graph_impact"),
 		label: "Gentle Graph impact",
-		description: "Find dependent files and related tests.",
+		description: "Blast-radius analysis before editing a symbol or file: lists direct/indirect callers, dependent files, affected patterns, and related tests.",
 		parameters: ImpactParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const { target, scope, projectRoot } = params as { target: string; scope?:string; projectRoot?: string };
 			const root = resolveRoot(projectRoot,ctx?.cwd);
-			return timedQuery(_toolCallId, "graph_impact", root, ctx?.sessionManager?.getSessionId?.(), () => sessionQueryDetails({kind:"impact",term:target,scope,root},_signal));
+			return timedQuery(_toolCallId, "graph_impact", root, ctx?.sessionManager?.getSessionId?.(), async () => (await loadSession()).sessionQueryDetails({kind:"impact",term:target,scope,root},_signal));
 		},
 	});
 
@@ -190,7 +194,7 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 		name: "graph_register_pattern",
 		...graphLoadout("graph_register_pattern"),
 		label: "Gentle Graph register pattern",
-		description: "Record a confirmed reuse pattern.",
+		description: "Record a confirmed reusable helper, boundary, or architectural pattern in .gentle-graph/guide.json so future turns reuse it instead of duplicating code.",
 		parameters: RegisterPatternParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const { domain, entry, guidance, files, projectRoot } = params as {
@@ -217,8 +221,8 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
     label:"Gentle Graph diff guard",
     description:"Check worktree edits for architectural findings and map changed symbols to callers, public contracts, and relevant test ranges without running tests. Optional paths select exact project-relative files using /.",
     parameters:Type.Object({
-      projectRoot:Type.Optional(Type.String()),
-      paths:Type.Optional(Type.Array(Type.String()))
+      projectRoot:Type.Optional(Type.String({ description: "Optional absolute path to the target project or git worktree root." })),
+      paths:Type.Optional(Type.Array(Type.String(), { description: "Optional exact project-relative file paths (using '/') to check instead of the full diff." }))
     }),
     prepareLoadout(loadout){
       const role=process.env.GENTLE_GRAPH_ACTOR_ROLE;
@@ -259,10 +263,9 @@ export default function gentleGraphExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
-		await closeQuerySessions();
-        await writer.close();
+		if (sessionModule) await (await sessionModule).closeQuerySessions();
+        if (telemetryModule) await (await telemetryModule).writer.close();
         routes.clear();
-		clearGitSession();
 		if (storeLoaded) (await import("../lib/gentle-graph/store.ts")).clearMemoryCache();
 	});
 }
