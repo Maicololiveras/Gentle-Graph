@@ -77,6 +77,8 @@ it("surfaces core hubs, demotes migrations, and guides new projects toward Memor
 
   const guide = graphGuide("validate email", { projectRoot: root });
   assert.equal(guide.recommendedModules[0]?.file, "src/core/email.ts");
+  const migrationMod = guide.recommendedModules.find(m => m.file === "src/migrations/0001_email.ts");
+  if (migrationMod) assert.ok(migrationMod.score < guide.recommendedModules[0].score, "Migration should score lower than core module");
   assert.ok(
     guide.recommendedModules[0]?.reuseNotes.some(n => /Core hub \(imported by 2 modules\)/.test(n)),
     JSON.stringify(guide.recommendedModules[0]?.reuseNotes)

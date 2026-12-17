@@ -9,6 +9,7 @@ import {gitSnapshot,gitSessionInventory,adoptGitSnapshot,coldTrackedPaths,GitSco
 import {indexStamp,beginGraphWrites,flushGraphWrites} from "./store.ts";
 import {syncGraphIndex,cachedScope,SYNC_TTL_MS} from "./indexer.ts";
 import {guideFromScope,previewTrackedGuide} from "./query-guide.ts";
+import {inspectSteps} from "./query-inspect.ts";
 import {runAsync} from "./query-shared.ts";
 import {guidePublication,formatInspect,formatImpact} from "./format.ts";
 import type {Query,WorkerReply} from "./query-session.ts";
@@ -97,7 +98,6 @@ async function handle(q:Query,observeCheckout:(checkout:CheckoutContext)=>void,p
   } else if(q.kind==="inspect"){
     // The callback preserves coverage even when no matches survive analysis.
     let trace=scope.trace;
-    const {inspectSteps}=await import("./query-inspect.ts");
     const result=await runAsync(q.root,inspectSteps(q.term,q,q.root,scope,deadline,observed=>{trace=mergeTrace(trace,observed);}),state,deadline);
     reply=envelope(formatInspect(result),result,trace);
   } else {

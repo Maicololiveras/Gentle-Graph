@@ -250,7 +250,8 @@ export function recommendPath(
   intent: string,
   limit = 5,
   guide = loadArchGuide(projectRoot),
-  priorities?: Map<string, number>
+  priorities?: Map<string, number>,
+  totalFiles = Object.keys(index.files).length
 ): GuideRecommendation {
   const tokens = tokenizeIntent(intent);
   const scoredModules = rankModules(index, tokens, limit, testsOnly(intent), priorities);
@@ -283,7 +284,7 @@ export function recommendPath(
   }
   if (suggestedPath.length === 0) {
     suggestedPath.push(
-      Object.keys(index.files).length < 5
+      totalFiles < 5
         ? "Proyecto nuevo o con pocos archivos: consulta tu project-brief/decisiones en Memory Cards si existe, crea el primer módulo core y regístralo con graph_register_pattern."
         : "No se encontraron módulos cercanos por nombre; inspecciona la estructura raíz y registra el patrón con graph_register_pattern al finalizar."
     );

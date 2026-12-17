@@ -232,7 +232,7 @@ export function guideFromScope(intent:string,options:{limit?:number;includeSnipp
     for(const [file,bonus] of guideCallCohesion(resolved,scope.paths,index,candidates,words))
       priorities.set(file,(priorities.get(file)??0)+bonus);
   }
-  const guide = recommendPath(resolved, index, intent, options.limit ?? 5, rules, priorities);
+  const guide = recommendPath(resolved, index, intent, options.limit ?? 5, rules, priorities, scope.knownFiles.length);
   const signals = new Set<string>(sqlGuide?sqliteBackend().sqlArchitectureSignals(resolved):[]);
   for (const node of Object.values(index.files)) {
     if (node.language === "swift" && node.imports.includes("SwiftUI")) signals.add("SwiftUI");

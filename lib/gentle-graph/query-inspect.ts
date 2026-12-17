@@ -24,7 +24,8 @@ const JS_BUILTIN_CALLS = new Set([
 function compatibleLanguage(from?:string, to?:string):boolean {
   if (!from || !to) return true;
   if (from === to) return true;
-  if ((from === "typescript" || from === "svelte") && (to === "typescript" || to === "svelte")) return true;
+  const jsFamily = (l:string) => l === "typescript" || l === "javascript" || l === "svelte";
+  if (jsFamily(from) && jsFamily(to)) return true;
   if ((from === "csharp" || from === "xaml") && (to === "csharp" || to === "xaml")) return true;
   return false;
 }
@@ -169,7 +170,7 @@ export function* inspectSteps(symbolQuery:string, options:{projectRoot?: string;
           let possible = candidates;
           if (node.localCallees?.includes(callName)) possible = candidates?.filter(c=>c.file===node.file);
           else if (node.importCallees && !node.importCallees.includes(callName)) possible = nearby();
-          else if ((nodeLang === "typescript" || nodeLang === "svelte") && JS_BUILTIN_CALLS.has(callName) && !node.importCallees?.includes(callName)) possible = nearby();
+          else if ((nodeLang === "typescript" || nodeLang === "javascript" || nodeLang === "svelte") && JS_BUILTIN_CALLS.has(callName) && !node.importCallees?.includes(callName)) possible = nearby();
           const resolvedTarget = possible?.length === 1 ? possible[0] : undefined;
           callees.push(
             resolvedTarget

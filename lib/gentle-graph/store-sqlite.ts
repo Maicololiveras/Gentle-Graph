@@ -119,6 +119,7 @@ function open(root:string,canCreate=false){
       }
       s.db.exec("PRAGMA user_version=2");
     });
+    else try{s.db.exec("CREATE INDEX IF NOT EXISTS idx_edges_kind ON edges(kind, from_file)");}catch{/* Read-only DBs keep existing indexes. */}
     if(sessions.size>=2)closeSql(sessions.keys().next().value);
     sessions.set(root,s);
     s.idle=setTimeout(()=>{if(sessions.get(root)===s)closeSql(root);},60000).unref();
